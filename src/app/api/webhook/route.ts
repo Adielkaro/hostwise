@@ -121,7 +121,7 @@ export async function POST(req: NextRequest) {
         const ownerPhone = conn?.owner_phone;
         const shortId = conv.short_id || conv.id.slice(0, 6);
         if (ownerPhone) {
-          await sendMessage(ownerPhone, `🔔 ליד חדש לאישור!\n\nשם: ${conv.name}\nטלפון: ${conv.phone}\nתאריכים: ${conv.check_in} - ${conv.check_out}\nאורחים: ${conv.guests}\nמחיר: ${price} ₪\n\nלאישור שלח: אשר ${shortId}\nלדחייה שלח: דחה ${shortId}`);
+          await sendMessage(ownerPhone, `🔔 ליד חדש לאישור!\n\nשם: ${conv.name}\nטלפון: ${conv.phone}\nתאריכים: ${conv.check_in} - ${conv.check_out}\nאורחים: ${conv.guests}\nמחיר: ${conv.price} ₪\n\nלאישור שלח: אשר ${shortId}\nלדחייה שלח: דחה ${shortId}`);
         }
         await sendMessage(from, "תודה! הפרטים נשלחו לבעל הנכס לאישור. נעדכן אותך בהקדם.");
       } else {
