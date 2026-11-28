@@ -37,7 +37,7 @@ export default function OwnerPage() {
   const handleLogout = async () => { await supabase.auth.signOut(); router.push("/login"); };
 
   const t: any = {
-    he: { title: "ניהול נכס", logout: "התנתק", calendar: "יומן", calendarDesc: "צפה ועדכן זמינות", pricing: "מחירים", pricingDesc: "עדכן מחירון", rules: "מדיניות", rulesDesc: "עדכן חוקים", leads: "לידים", leadsDesc: "צפה בלידים", noProperty: "לא נמצא נכס משויך" },
+    he: { title: "ניהול נכסי אירוח", logout: "התנתק", calendar: "יומן", calendarDesc: "צפה ועדכן זמינות", pricing: "מחירים", pricingDesc: "עדכן מחירון", rules: "מדיניות", rulesDesc: "עדכן חוקים", leads: "לידים", leadsDesc: "צפה בלידים", noProperty: "לא נמצא נכס משויך" },
     en: { title: "Property Management", logout: "Logout", calendar: "Calendar", calendarDesc: "View and update availability", pricing: "Pricing", pricingDesc: "Update prices", rules: "Policies", rulesDesc: "Update rules", leads: "Leads", leadsDesc: "View leads", noProperty: "No property found" },
   };
 
@@ -47,8 +47,8 @@ export default function OwnerPage() {
 
   return (
     <div className="min-h-screen relative" dir={lang === "he" ? "rtl" : "ltr"}>
-      <div className="absolute inset-0" style={{ backgroundImage: "url('https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1920')", backgroundSize: "cover", backgroundPosition: "center" }} />
-      <div className="absolute inset-0" style={{ background: "linear-gradient(135deg, rgba(40,40,40,0.75) 0%, rgba(50,50,50,0.7) 100%)" }} />
+      <div className="absolute inset-0" style={{ backgroundImage: "url('https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=1920')", backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="absolute inset-0" style={{ background: "linear-gradient(135deg, rgba(20,30,40,0.75) 0%, rgba(30,40,50,0.7) 100%)" }} />
       
       <div className="relative z-10">
         <header className="px-6 py-4" style={{ background: "rgba(15,15,15,0.8)", borderBottom: "1px solid #2a2a2a" }}>

@@ -15,14 +15,15 @@ function PropertyContent() {
 
   const [rules, setRules] = useState<any[]>([]);
   const [newRule, setNewRule] = useState({ name: "", value: "", severity: "hard" });
-  const [pricing, setPricing] = useState({ weekday: "", weekend: "", extra: "", finalWeekday: "", finalWeekend: "" });
+  const [pricing, setPricing] = useState({ weekday: "", weekend: "", extra: "", minWeekday: "", minWeekend: "" });
   const [promotions, setPromotions] = useState<any[]>([]);
-  const [newPromo, setNewPromo] = useState({ name: "", start_date: "", end_date: "", price: "" });
+  const [newPromo, setNewPromo] = useState({ name: "", start_date: "", end_date: "", discount: "" });
   const [questions, setQuestions] = useState<any[]>([]);
   const [newQuestion, setNewQuestion] = useState("");
   const [dateStatus, setDateStatus] = useState<Record<string, string>>({});
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [connections, setConnections] = useState({ owner_phone: "", sheets_url: "" });
+  const [leads, setLeads] = useState<any[]>([]);
 
   useEffect(() => {
     async function load() {
@@ -33,7 +34,17 @@ function PropertyContent() {
       if (rData) setRules(rData);
 
       const { data: pData } = await supabase.from("property_pricing").select("*").eq("property_id", id);
-      if (pData) { const p: any = {}; pData.forEach((item: any) => { p[item.type] = item.amount; }); setPricing({ weekday: p.weekday || "", weekend: p.weekend || "", extra: p.extra || "", finalWeekday: p.final_weekday || "", finalWeekend: p.final_weekend || "" }); }
+      if (pData) {
+        const p: any = {};
+        pData.forEach((item: any) => { p[item.type] = item.amount; });
+        setPricing({
+          weekday: p.weekday || "",
+          weekend: p.weekend || "",
+          extra: p.extra || "",
+          minWeekday: p.min_weekday || "",
+          minWeekend: p.min_weekend || "",
+        });
+      }
 
       const { data: promoData } = await supabase.from("property_promotions").select("*").eq("property_id", id);
       if (promoData) setPromotions(promoData);
@@ -42,17 +53,27 @@ function PropertyContent() {
       if (qData) setQuestions(qData);
 
       const { data: cData } = await supabase.from("property_calendar").select("*").eq("property_id", id);
-      if (cData) { const statusMap: Record<string, string> = {}; cData.forEach((item: any) => { statusMap[item.date] = item.status; }); setDateStatus(statusMap); }
+      if (cData) {
+        const statusMap: Record<string, string> = {};
+        cData.forEach((item: any) => { statusMap[item.date] = item.status; });
+        setDateStatus(statusMap);
+      }
 
       const { data: connData } = await supabase.from("property_connections").select("*").eq("property_id", id).maybeSingle();
       if (connData) setConnections(connData);
+
+      const { data: leadsData } = await supabase.from("conversations").select("*").eq("property_id", id).order("created_at", { ascending: false });
+      if (leadsData) setLeads(leadsData);
 
       setLoading(false);
     }
     load();
   }, [id]);
 
-  const saveProperty = async () => { await supabase.from("properties").update(property).eq("id", id); alert("נשמר"); };
+  const saveProperty = async () => {
+    await supabase.from("properties").update(property).eq("id", id);
+    alert("נשמר");
+  };
 
   const copyInviteLink = () => {
     const link = `${window.location.origin}/invite/${id}`;
@@ -66,21 +87,66 @@ function PropertyContent() {
     router.push("/");
   };
 
-  const addRule = async () => { if (!newRule.name.trim()) return; const { data } = await supabase.from("property_rules").insert([{ property_id: id, ...newRule }]).select(); if (data) { setRules([...rules, data[0]]); setNewRule({ name: "", value: "", severity: "hard" }); } };
-  const deleteRule = async (ruleId: string) => { await supabase.from("property_rules").delete().eq("id", ruleId); setRules(rules.filter(r => r.id !== ruleId)); };
+  const addRule = async () => {
+    if (!newRule.name.trim()) return;
+    const { data } = await supabase.from("property_rules").insert([{ property_id: id, ...newRule }]).select();
+    if (data) {
+      setRules([...rules, data[0]]);
+      setNewRule({ name: "", value: "", severity: "hard" });
+    }
+  };
+
+  const deleteRule = async (ruleId: string) => {
+    await supabase.from("property_rules").delete().eq("id", ruleId);
+    setRules(rules.filter(r => r.id !== ruleId));
+  };
 
   const savePricing = async () => {
     await supabase.from("property_pricing").delete().eq("property_id", id);
-    const items = [{ type: "weekday", name: "אמצע שבוע", amount: parseInt(pricing.weekday) || 0 }, { type: "weekend", name: "סוף שבוע", amount: parseInt(pricing.weekend) || 0 }, { type: "extra", name: "תוספת", amount: parseInt(pricing.extra) || 0 }, { type: "final_weekday", name: "סופי אמצע", amount: parseInt(pricing.finalWeekday) || 0 }, { type: "final_weekend", name: "סופי סוף", amount: parseInt(pricing.finalWeekend) || 0 }];
+    const items = [
+      { type: "weekday", name: "אמצע שבוע", amount: parseInt(pricing.weekday) || 0 },
+      { type: "weekend", name: "סוף שבוע", amount: parseInt(pricing.weekend) || 0 },
+      { type: "extra", name: "תוספת", amount: parseInt(pricing.extra) || 0 },
+      { type: "min_weekday", name: "מינימום אמצע", amount: parseInt(pricing.minWeekday) || 0 },
+      { type: "min_weekend", name: "מינימום סוף", amount: parseInt(pricing.minWeekend) || 0 },
+    ];
     await supabase.from("property_pricing").insert(items.map(i => ({ ...i, property_id: id })));
     alert("נשמר");
   };
 
-  const addPromo = async () => { if (!newPromo.name || !newPromo.price) return; const { data } = await supabase.from("property_promotions").insert([{ property_id: id, name: newPromo.name, start_date: newPromo.start_date, end_date: newPromo.end_date, price: parseInt(newPromo.price) }]).select(); if (data) { setPromotions([...promotions, data[0]]); setNewPromo({ name: "", start_date: "", end_date: "", price: "" }); } };
-  const deletePromo = async (promoId: string) => { await supabase.from("property_promotions").delete().eq("id", promoId); setPromotions(promotions.filter(p => p.id !== promoId)); };
+  const addPromo = async () => {
+    if (!newPromo.name || !newPromo.discount) return;
+    const { data } = await supabase.from("property_promotions").insert([{ 
+      property_id: id, 
+      name: newPromo.name, 
+      start_date: newPromo.start_date, 
+      end_date: newPromo.end_date, 
+      discount: parseInt(newPromo.discount) 
+    }]).select();
+    if (data) {
+      setPromotions([...promotions, data[0]]);
+      setNewPromo({ name: "", start_date: "", end_date: "", discount: "" });
+    }
+  };
 
-  const addQuestion = async () => { if (!newQuestion.trim()) return; const { data } = await supabase.from("property_questions").insert([{ property_id: id, question: newQuestion }]).select(); if (data) { setQuestions([...questions, data[0]]); setNewQuestion(""); } };
-  const deleteQuestion = async (qId: string) => { await supabase.from("property_questions").delete().eq("id", qId); setQuestions(questions.filter(q => q.id !== qId)); };
+  const deletePromo = async (promoId: string) => {
+    await supabase.from("property_promotions").delete().eq("id", promoId);
+    setPromotions(promotions.filter(p => p.id !== promoId));
+  };
+
+  const addQuestion = async () => {
+    if (!newQuestion.trim()) return;
+    const { data } = await supabase.from("property_questions").insert([{ property_id: id, question: newQuestion }]).select();
+    if (data) {
+      setQuestions([...questions, data[0]]);
+      setNewQuestion("");
+    }
+  };
+
+  const deleteQuestion = async (qId: string) => {
+    await supabase.from("property_questions").delete().eq("id", qId);
+    setQuestions(questions.filter(q => q.id !== qId));
+  };
 
   const saveConnections = async () => {
     const { data: existing } = await supabase.from("property_connections").select("id").eq("property_id", id).maybeSingle();
@@ -118,10 +184,23 @@ function PropertyContent() {
     await supabase.from("property_calendar").upsert({ property_id: id, date: dateStr, status: next }, { onConflict: "property_id,date" });
   };
 
-  const getDaysInMonth = (date: Date) => { const year = date.getFullYear(); const month = date.getMonth(); return { firstDay: new Date(year, month, 1).getDay(), days: new Date(year, month + 1, 0).getDate() }; };
+  const getDaysInMonth = (date: Date) => {
+    const year = date.getFullYear();
+    const month = date.getMonth();
+    return { firstDay: new Date(year, month, 1).getDay(), days: new Date(year, month + 1, 0).getDate() };
+  };
+
   const monthData = getDaysInMonth(currentMonth);
   const monthName = currentMonth.toLocaleDateString("he-IL", { month: "long", year: "numeric" });
   const calLabels: any = { available: "פנוי", booked: "תפוס", pending: "שמור", maintenance: "תחזוקה" };
+
+  // Close reason stats
+  const reasonStats: Record<string, number> = {};
+  leads.forEach((lead) => {
+    if (lead.close_reason) {
+      reasonStats[lead.close_reason] = (reasonStats[lead.close_reason] || 0) + 1;
+    }
+  });
 
   const cardStyle = { background: "rgba(30,30,30,0.8)", border: "1px solid #333", backdropFilter: "blur(10px)" };
   const inputStyle = { background: "rgba(50,50,50,0.8)", border: "1px solid #444", color: "#fff" };
@@ -142,9 +221,9 @@ function PropertyContent() {
           </div>
 
           <div className="flex gap-2 mb-6 flex-wrap">
-            {["info", "rules", "pricing", "questions", "calendar", "connections", "messages"].map((tab) => (
+            {["info", "rules", "pricing", "questions", "calendar", "leads", "connections", "messages"].map((tab) => (
               <button key={tab} onClick={() => setActiveTab(tab)} className="px-4 py-2 rounded-lg text-sm" style={{ background: activeTab === tab ? "linear-gradient(135deg, #d4af37 0%, #f4e4bc 100%)" : "rgba(50,50,50,0.8)", color: activeTab === tab ? "#1a1a1a" : "#aaa" }}>
-                {{ info: "פרטים", rules: "חוקים", pricing: "מחירים", questions: "שאלות", calendar: "יומן", connections: "חיבורים", messages: "הודעות" }[tab]}
+                {{ info: "פרטים", rules: "חוקים", pricing: "מחירים", questions: "שאלות", calendar: "יומן", leads: "לידים", connections: "חיבורים", messages: "הודעות" }[tab]}
               </button>
             ))}
           </div>
@@ -185,25 +264,29 @@ function PropertyContent() {
                 <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>מחיר ללילה (סוף שבוע)</label><input type="number" value={pricing.weekend} onChange={(e) => setPricing({ ...pricing, weekend: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
                 <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>תוספת לאדם נוסף</label><input type="number" value={pricing.extra} onChange={(e) => setPricing({ ...pricing, extra: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
               </div>
+
               <div className="pt-4 mt-4" style={{ borderTop: "1px solid #333" }}>
-                <h4 className="font-medium mb-3" style={{ color: "#d4af37" }}>מחירים סופיים</h4>
+                <h4 className="font-medium mb-3" style={{ color: "#ef4444" }}>מחיר מינימום (למו"מ)</h4>
+                <p className="text-xs mb-3" style={{ color: "#888" }}>הבוט לא ירד מתחת למחיר זה אם הלקוח מבקש הנחה</p>
                 <div className="space-y-4">
-                  <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>מחיר סופי (אמצע שבוע)</label><input type="number" value={pricing.finalWeekday} onChange={(e) => setPricing({ ...pricing, finalWeekday: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
-                  <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>מחיר סופי (סוף שבוע)</label><input type="number" value={pricing.finalWeekend} onChange={(e) => setPricing({ ...pricing, finalWeekend: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
+                  <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>מינימום (אמצע שבוע)</label><input type="number" value={pricing.minWeekday || ""} onChange={(e) => setPricing({ ...pricing, minWeekday: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
+                  <div><label className="block text-sm mb-1" style={{ color: "#aaa" }}>מינימום (סוף שבוע)</label><input type="number" value={pricing.minWeekend || ""} onChange={(e) => setPricing({ ...pricing, minWeekend: e.target.value })} className="w-full px-4 py-2.5 rounded-lg" style={inputStyle} /></div>
                 </div>
               </div>
+
               <button onClick={savePricing} className="mt-6 px-6 py-2.5 rounded-lg font-medium" style={{ background: "linear-gradient(135deg, #d4af37 0%, #f4e4bc 100%)", color: "#1a1a1a" }}>שמור מחירים</button>
 
               <div className="pt-6 mt-6" style={{ borderTop: "1px solid #333" }}>
-                <h4 className="font-medium mb-3" style={{ color: "#fff" }}>מבצעים</h4>
+                <h4 className="font-medium mb-3" style={{ color: "#fff" }}>מבצעים (הנחה באחוזים)</h4>
+                <p className="text-xs mb-3" style={{ color: "#888" }}>המחיר יחושב אוטומטית לפי האחוז</p>
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
-                  <input value={newPromo.name} onChange={(e) => setNewPromo({ ...newPromo, name: e.target.value })} placeholder="שם" className="px-4 py-2.5 rounded-lg" style={inputStyle} />
+                  <input value={newPromo.name} onChange={(e) => setNewPromo({ ...newPromo, name: e.target.value })} placeholder="שם המבצע" className="px-4 py-2.5 rounded-lg" style={inputStyle} />
                   <input type="date" value={newPromo.start_date} onChange={(e) => setNewPromo({ ...newPromo, start_date: e.target.value })} className="px-4 py-2.5 rounded-lg" style={inputStyle} />
                   <input type="date" value={newPromo.end_date} onChange={(e) => setNewPromo({ ...newPromo, end_date: e.target.value })} className="px-4 py-2.5 rounded-lg" style={inputStyle} />
-                  <input type="number" value={newPromo.price} onChange={(e) => setNewPromo({ ...newPromo, price: e.target.value })} placeholder="מחיר" className="px-4 py-2.5 rounded-lg" style={inputStyle} />
+                  <input type="number" value={newPromo.discount} onChange={(e) => setNewPromo({ ...newPromo, discount: e.target.value })} placeholder="% הנחה" className="px-4 py-2.5 rounded-lg" style={inputStyle} />
                   <button onClick={addPromo} className="px-4 py-2.5 rounded-lg font-medium" style={{ background: "#f59e0b", color: "#1a1a1a" }}>הוסף</button>
                 </div>
-                {promotions.length === 0 ? <p className="text-center py-4" style={{ color: "#888" }}>אין מבצעים</p> : <div className="space-y-3">{promotions.map((promo) => (<div key={promo.id} className="flex items-center justify-between p-4 rounded-xl" style={{ background: "rgba(245,158,11,0.1)", border: "1px solid #f59e0b" }}><div><p className="font-medium" style={{ color: "#fff" }}>{promo.name}</p><p className="text-sm" style={{ color: "#aaa" }}>{promo.start_date} - {promo.end_date}</p></div><div className="flex items-center gap-4"><span className="text-lg font-bold" style={{ color: "#f59e0b" }}>₪{promo.price}</span><button onClick={() => deletePromo(promo.id)} className="text-sm" style={{ color: "#ef4444" }}>מחק</button></div></div>))}</div>}
+                {promotions.length === 0 ? <p className="text-center py-4" style={{ color: "#888" }}>אין מבצעים</p> : <div className="space-y-3">{promotions.map((promo) => (<div key={promo.id} className="flex items-center justify-between p-4 rounded-xl" style={{ background: "rgba(245,158,11,0.1)", border: "1px solid #f59e0b" }}><div><p className="font-medium" style={{ color: "#fff" }}>{promo.name}</p><p className="text-sm" style={{ color: "#aaa" }}>{promo.start_date} - {promo.end_date}</p></div><div className="flex items-center gap-4"><span className="text-lg font-bold" style={{ color: "#f59e0b" }}>{promo.discount}%</span><button onClick={() => deletePromo(promo.id)} className="text-sm" style={{ color: "#ef4444" }}>מחק</button></div></div>))}</div>}
               </div>
             </div>
           )}
@@ -240,6 +323,55 @@ function PropertyContent() {
                 })}
               </div>
               <div className="mt-6 flex gap-4 justify-center text-sm"><span style={{ color: "#10b981" }}>● פנוי</span><span style={{ color: "#ef4444" }}>● תפוס</span><span style={{ color: "#f59e0b" }}>● שמור</span><span style={{ color: "#888" }}>● תחזוקה</span></div>
+            </div>
+          )}
+
+          {activeTab === "leads" && (
+            <div className="rounded-2xl p-6" style={cardStyle}>
+              <h3 className="font-semibold mb-4" style={{ color: "#fff" }}>לידים</h3>
+              
+              {Object.keys(reasonStats).length > 0 && (
+                <div className="mb-6 p-4 rounded-xl" style={{ background: "rgba(20,20,20,0.5)", border: "1px solid #333" }}>
+                  <h4 className="font-medium mb-3" style={{ color: "#d4af37" }}>סיבות לאי-סגירה</h4>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {Object.entries(reasonStats).map(([reason, count]) => (
+                      <div key={reason} className="text-center p-3 rounded-lg" style={{ background: "rgba(50,50,50,0.5)" }}>
+                        <p className="text-2xl font-bold" style={{ color: "#fff" }}>{count}</p>
+                        <p className="text-xs" style={{ color: "#aaa" }}>{reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {leads.length === 0 ? (
+                <p className="text-center py-8" style={{ color: "#888" }}>אין לידים</p>
+              ) : (
+                <div className="space-y-3">
+                  {leads.map((lead) => (
+                    <div key={lead.id} className="p-4 rounded-xl" style={{ background: "rgba(20,20,20,0.5)", border: "1px solid #333" }}>
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <p className="font-medium" style={{ color: "#fff" }}>{lead.name || lead.phone}</p>
+                          <p className="text-sm" style={{ color: "#aaa" }}>{lead.phone}</p>
+                          <p className="text-xs mt-1" style={{ color: "#666" }}>{new Date(lead.created_at).toLocaleDateString("he-IL")}</p>
+                        </div>
+                        <div className="text-left">
+                          <span className="px-2 py-1 rounded-full text-xs" style={{ 
+                            background: lead.status === "approved" ? "rgba(16,185,129,0.2)" : lead.status === "rejected" ? "rgba(239,68,68,0.2)" : "rgba(245,158,11,0.2)",
+                            color: lead.status === "approved" ? "#10b981" : lead.status === "rejected" ? "#ef4444" : "#f59e0b"
+                          }}>
+                            {lead.status === "approved" ? "אושר" : lead.status === "rejected" ? "נדחה" : lead.status}
+                          </span>
+                          {lead.close_reason && (
+                            <p className="text-xs mt-2" style={{ color: "#ef4444" }}>סיבה: {lead.close_reason}</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

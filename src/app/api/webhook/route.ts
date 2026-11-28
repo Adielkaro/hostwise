@@ -1,6 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 
 const VERIFY_TOKEN = "hostwise123";
+const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
+const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+async function sendMessage(to: string, text: string) {
+  if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) return;
+  await fetch(`https://graph.facebook.com/v21.0/${PHONE_NUMBER_ID}/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      to,
+      type: "text",
+      text: { body: text },
+    }),
+  });
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -16,6 +41,122 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
-  console.log("Webhook received:", JSON.stringify(body, null, 2));
-  return NextResponse.json({ status: "ok" });
+
+  try {
+    const entry = body.entry?.[0]?.changes?.[0]?.value;
+    const message = entry?.messages?.[0];
+    if (!message) return NextResponse.json({ status: "ok" });
+
+    const from = message.from;
+    const text = (message.text?.body || "").trim();
+
+    // Owner approval
+    if (text.startsWith("אשר") || text.startsWith("דחה")) {
+      const shortId = text.split(" ")[1];
+      if (shortId) {
+        const { data: conv } = await supabase
+          .from("conversations")
+          .select("*")
+          .eq("short_id", shortId)
+          .single();
+
+        if (conv) {
+          if (text.startsWith("אשר")) {
+            await supabase.from("conversations").update({ status: "approved" }).eq("id", conv.id);
+            if (conv.check_in && conv.check_out && conv.property_id) {
+              const dates = getDatesBetween(conv.check_in, conv.check_out);
+              for (const date of dates) {
+                await supabase.from("property_calendar").upsert({
+                  property_id: conv.property_id,
+                  date,
+                  status: "booked",
+                }, { onConflict: "property_id,date" });
+              }
+            }
+            await sendMessage(from, `✅ אושר!\nהזמנה ${shortId} נסגרה ביומן.\nשם: ${conv.name}\nתאריכים: ${conv.check_in} - ${conv.check_out}`);
+            if (conv.phone) {
+              await sendMessage(conv.phone, `✅ ההזמנה אושרה!\nתאריכים: ${conv.check_in} - ${conv.check_out}\nנשמח לארח אותך.`);
+            }
+          } else {
+            await supabase.from("conversations").update({ status: "rejected" }).eq("id", conv.id);
+            await sendMessage(from, `❌ נדחה.\nהזמנה ${shortId} נדחתה.`);
+            if (conv.phone) {
+              await sendMessage(conv.phone, `לצערנו התאריכים לא זמינים כרגע. נשמח לעזור בפעם אחרת.`);
+            }
+          }
+        }
+      }
+      return NextResponse.json({ status: "ok" });
+    }
+
+    // Customer conversation
+    const { data: conv } = await supabase
+      .from("conversations")
+      .select("*")
+      .eq("phone", from)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
+
+    if (!conv) {
+      await sendMessage(from, "שלום! לא מצאתי שיחה פעילה. אנא פנה דרך הטופס.");
+      return NextResponse.json({ status: "ok" });
+    }
+
+    const status = conv.status || "new";
+
+    if (status === "new" || status === "details_sent") {
+      if (text === "כן" || text.toLowerCase() === "yes") {
+        await supabase.from("conversations").update({ status: "details_confirmed" }).eq("id", conv.id);
+        const price = await calculatePrice(conv);
+        await supabase.from("conversations").update({ status: "price_sent", price }).eq("id", conv.id);
+        await sendMessage(from, `המחיר לתאריכים אלו: ${price} ₪\n\nהאם המחיר מתאים? (כן/לא)`);
+      } else {
+        await sendMessage(from, "אנא אשר שהפרטים נכונים על ידי שליחת 'כן'");
+      }
+    } else if (status === "price_sent") {
+      if (text === "כן" || text.toLowerCase() === "yes") {
+        await supabase.from("conversations").update({ status: "pending_owner" }).eq("id", conv.id);
+        const { data: prop } = await supabase.from("properties").select("*").eq("id", conv.property_id).single();
+        const ownerPhone = prop?.owner_phone;
+        const shortId = conv.short_id || conv.id.slice(0, 6);
+        if (ownerPhone) {
+          await sendMessage(ownerPhone, `🔔 ליד חדש לאישור!\n\nשם: ${conv.name}\nטלפון: ${conv.phone}\nתאריכים: ${conv.check_in} - ${conv.check_out}\nאורחים: ${conv.guests}\nמחיר: ${price} ₪\n\nלאישור שלח: אשר ${shortId}\nלדחייה שלח: דחה ${shortId}`);
+        }
+        await sendMessage(from, "תודה! הפרטים נשלחו לבעל הנכס לאישור. נעדכן אותך בהקדם.");
+      } else {
+        await sendMessage(from, "הבנתי. אם תרצה מחיר אחר או תאריכים אחרים, עדכן אותנו.");
+      }
+    }
+
+    return NextResponse.json({ status: "ok" });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ status: "ok" });
+  }
+}
+
+function getDatesBetween(start: string, end: string): string[] {
+  const dates: string[] = [];
+  const current = new Date(start);
+  const last = new Date(end);
+  while (current < last) {
+    dates.push(current.toISOString().split("T")[0]);
+    current.setDate(current.getDate() + 1);
+  }
+  return dates;
+}
+
+async function calculatePrice(conv: any): Promise<number> {
+  if (!conv.property_id || !conv.check_in || !conv.check_out) return 0;
+  const { data: pricing } = await supabase
+    .from("property_pricing")
+    .select("*")
+    .eq("property_id", conv.property_id);
+  const p: any = {};
+  pricing?.forEach((item: any) => { p[item.type] = item.amount; });
+  const weekday = Number(p.weekday) || 0;
+  const weekend = Number(p.weekend) || weekday;
+  const nights = Math.max(1, Math.round((new Date(conv.check_out).getTime() - new Date(conv.check_in).getTime()) / 86400000));
+  return Math.round(((weekday + weekend) / 2) * nights);
 }

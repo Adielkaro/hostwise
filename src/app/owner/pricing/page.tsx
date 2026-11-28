@@ -57,7 +57,7 @@ export default function OwnerPricingPage() {
 
   return (
     <div className="min-h-screen relative" dir={lang === "he" ? "rtl" : "ltr"}>
-      <div className="absolute inset-0" style={{ backgroundImage: "url('https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1920')", backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="absolute inset-0" style={{ backgroundImage: "url('https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=1920')", backgroundSize: "cover", backgroundPosition: "center" }} />
       <div className="absolute inset-0" style={{ background: "linear-gradient(135deg, rgba(40,40,40,0.75) 0%, rgba(50,50,50,0.7) 100%)" }} />
       <div className="relative z-10 p-6">
         <div className="max-w-3xl mx-auto">

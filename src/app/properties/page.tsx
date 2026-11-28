@@ -45,7 +45,6 @@ export default function PropertiesPage() {
               <li><a href="/" className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-white/5 transition" style={{ color: "#aaa" }}>דשבורד</a></li>
               <li><a href="/properties" className="flex items-center gap-3 px-4 py-3 rounded-xl" style={{ background: "rgba(212,175,55,0.2)", color: "#d4af37" }}>נכסים</a></li>
               <li><a href="/leads" className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-white/5 transition" style={{ color: "#aaa" }}>לידים</a></li>
-              <li><a href="/bookings" className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-white/5 transition" style={{ color: "#aaa" }}>הזמנות</a></li>
             </ul>
           </nav>
           <div className="p-4" style={{ borderTop: "1px solid #2a2a2a" }}>
