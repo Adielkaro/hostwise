@@ -117,8 +117,8 @@ export async function POST(req: NextRequest) {
     } else if (status === "price_sent") {
       if (text === "כן" || text.toLowerCase() === "yes") {
         await supabase.from("conversations").update({ status: "pending_owner" }).eq("id", conv.id);
-        const { data: prop } = await supabase.from("properties").select("*").eq("id", conv.property_id).single();
-        const ownerPhone = prop?.owner_phone;
+        const { data: conn } = await supabase.from("property_connections").select("owner_phone").eq("property_id", conv.property_id).maybeSingle();
+        const ownerPhone = conn?.owner_phone;
         const shortId = conv.short_id || conv.id.slice(0, 6);
         if (ownerPhone) {
           await sendMessage(ownerPhone, `🔔 ליד חדש לאישור!\n\nשם: ${conv.name}\nטלפון: ${conv.phone}\nתאריכים: ${conv.check_in} - ${conv.check_out}\nאורחים: ${conv.guests}\nמחיר: ${price} ₪\n\nלאישור שלח: אשר ${shortId}\nלדחייה שלח: דחה ${shortId}`);

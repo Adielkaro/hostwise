@@ -3,11 +3,11 @@ import { createClient } from "@supabase/supabase-js";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_ID;
+const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 
 async function sendWhatsApp(to: string, text: string) {
   if (!WHATSAPP_TOKEN || !PHONE_NUMBER_ID) return;
@@ -67,20 +67,10 @@ export async function POST(req: Request) {
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i].split(",").map(c => c.trim());
       
-      const source = cols[0] || "";
-      const leadDate = cols[1] || "";
       const name = cols[2] || "";
       const phone = (cols[3] || "").replace(/\D/g, "");
-      const email = cols[4] || "";
       const dates = cols[5] || "";
       const guests = cols[6] || "";
-
-      const questions: string[] = [];
-      for (let j = 7; j < cols.length; j++) {
-        if (cols[j] && headers[j]) {
-          questions.push(`${headers[j]}: ${cols[j]}`);
-        }
-      }
 
       if (!phone || phone.length < 9) continue;
 
@@ -91,9 +81,11 @@ export async function POST(req: Request) {
         .select("id")
         .eq("phone", fullPhone)
         .eq("property_id", property_id)
-        .single();
+        .maybeSingle();
 
       if (existing) continue;
+
+      const shortId = Math.random().toString(36).substring(2, 8).toUpperCase();
 
       const { data: newConv } = await supabase
         .from("conversations")
@@ -101,10 +93,9 @@ export async function POST(req: Request) {
           property_id,
           phone: fullPhone,
           name,
-          dates,
           guests,
-          questions: questions.join("\n"),
-          status: "new"
+          status: "details_sent",
+          short_id: shortId,
         }])
         .select()
         .single();
@@ -115,10 +106,6 @@ export async function POST(req: Request) {
         message += `📋 הפרטים שקיבלנו:\n`;
         if (dates) message += `📅 תאריכים: ${dates}\n`;
         if (guests) message += `👥 נפשות: ${guests}\n`;
-        if (questions.length > 0) {
-          message += `\n📝 תשובות לשאלות:\n`;
-          questions.forEach(q => { message += `• ${q}\n`; });
-        }
         message += `\nהאם הפרטים נכונים?\nענה *כן* או *לא*`;
 
         await sendWhatsApp(fullPhone, message);
