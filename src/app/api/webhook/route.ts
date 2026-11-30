@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-const VERIFY_TOKEN = "hostwise123";
+const VERIFY_TOKEN = process.env.WEBHOOK_VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 
@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
   const token = searchParams.get("hub.verify_token");
   const challenge = searchParams.get("hub.challenge");
 
-  if (mode === "subscribe" && token === VERIFY_TOKEN) {
+  if (VERIFY_TOKEN && mode === "subscribe" && token === VERIFY_TOKEN) {
     return new NextResponse(challenge, { status: 200 });
   }
   return new NextResponse("Forbidden", { status: 403 });
@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
           .eq("short_id", shortId)
           .single();
 
-        if (conv) {
+        if (conv && (await isPropertyOwner(from, conv.property_id))) {
           if (text.startsWith("אשר")) {
             await supabase.from("conversations").update({ status: "approved" }).eq("id", conv.id);
             if (conv.check_in && conv.check_out && conv.property_id) {
@@ -134,6 +134,23 @@ export async function POST(req: NextRequest) {
     console.error(e);
     return NextResponse.json({ status: "ok" });
   }
+}
+
+function normalizePhone(phone: string): string {
+  return phone.replace(/\D/g, "");
+}
+
+async function isPropertyOwner(from: string, propertyId: string | null | undefined): Promise<boolean> {
+  if (!from || !propertyId) return false;
+  const { data: conn } = await supabase
+    .from("property_connections")
+    .select("owner_phone")
+    .eq("property_id", propertyId)
+    .maybeSingle();
+  const ownerPhone = conn?.owner_phone;
+  if (!ownerPhone) return false;
+  const sender = normalizePhone(String(from));
+  return sender.length > 0 && sender === normalizePhone(String(ownerPhone));
 }
 
 function getDatesBetween(start: string, end: string): string[] {
