@@ -48,7 +48,6 @@ export default function NewPropertyPage() {
             <li><a href="/" className="block px-4 py-2.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white transition">דשבורד</a></li>
             <li><a href="/properties" className="block px-4 py-2.5 rounded-lg bg-slate-800 text-white font-medium">נכסים</a></li>
             <li><a href="/leads" className="block px-4 py-2.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white transition">לידים</a></li>
-            <li><a href="/bot" className="block px-4 py-2.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white transition">בדיקת בוט</a></li>
           </ul>
         </nav>
         <div className="p-4 border-t border-slate-700 text-sm text-slate-400">מנהל מערכת</div>
