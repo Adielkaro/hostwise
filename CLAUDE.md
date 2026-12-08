@@ -64,7 +64,7 @@ Lead sources:
 - `POST /api/leads`: external forms, mainly the Google Forms Apps Script in `docs/apps-script-leads.gs`
   (setup guide in Hebrew: `docs/apps-script-leads.md`). Requires `x-leads-secret`. Body: `property_id, name, phone,
   check_in, check_out, adults, children, infants, lang`. Validation and saving live in `src/lib/leads.ts`.
-  Saves with status `new` via the service-role client, dedupes on property_id + phone + check_in + check_out
+  Saves with status `new`, a `short_id` and the legacy `guests` (adults + children) via the service-role client, dedupes on property_id + phone + check_in + check_out
   (returns 200 `duplicate: true`), sends no WhatsApp. Responses: 201 created, 400 invalid / unknown property, 401, 500.
 - `POST /api/bot` creates a conversation and sends the first WhatsApp message.
 - Google Sheets: `POST /api/sync-sheets` imports new rows for one property (public sheet exported as CSV,
@@ -102,6 +102,8 @@ A "night" is identified by the date it starts on; the check-out day is not a nig
   nights to a `minNights` parameter (there is no min-nights column; null/0 = no limit).
 - `leads.ts`: `validateLead` (phone -> `9725XXXXXXXX`, Israeli mobiles only; check-in not before today in
   `Asia/Jerusalem`; integer guests, adults >= 1, children/infants default 0, lang `he`/`en` default `he`) and `saveLead`.
+  `generateShortId` uses the same method as `/api/sync-sheets` and `/api/bot` (up to 6 uppercase base-36 chars, not
+  guaranteed unique). `legacyGuests` writes `guests` as a string, like the older writers.
 - `secret.ts`: `secretMatches`, constant-time compare (hashes both sides). Missing expected secret = no match.
 
 ### Data (Supabase tables used in code)
@@ -156,8 +158,6 @@ Almost all pages are `"use client"` and query Supabase directly from the browser
    leaving no minimum (so the bot allows no discount). Fix with an upsert per `type` or one shared form.
 6. **Lead dedupe is not atomic:** `saveLead` checks then inserts, with no unique index. Two simultaneous identical
    requests can both insert. Needs a unique index (schema change: ask first).
-7. **Form leads have no `guests`:** `/api/leads` fills `adults`/`children`/`infants`, but the webhook owner
-   notification and `/bookings` still read `guests`.
-8. **Sheets parsing is fragile:** CSV is split on `,` (breaks on quoted commas) and read by fixed column index.
-9. `sync.js` is stale: it calls `GET /api/sync-sheets`, but that route only exports `POST`.
-10. `README.md` is still the create-next-app default.
+7. **Sheets parsing is fragile:** CSV is split on `,` (breaks on quoted commas) and read by fixed column index.
+8. `sync.js` is stale: it calls `GET /api/sync-sheets`, but that route only exports `POST`.
+9. `README.md` is still the create-next-app default.

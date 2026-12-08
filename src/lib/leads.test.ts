@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { normalizeIsraeliPhone, saveLead, todayInIsrael, validateLead, type LeadInput } from "./leads";
+import {
+  generateShortId, legacyGuests, normalizeIsraeliPhone, saveLead, todayInIsrael, validateLead, type LeadInput,
+} from "./leads";
 import { fakeSupabase } from "./test-utils/fake-supabase";
 
 const TODAY = "2026-12-08";
@@ -154,6 +156,24 @@ describe("validateLead", () => {
   });
 });
 
+describe("generateShortId", () => {
+  it("matches the sync-sheets format: 6 uppercase base-36 chars", () => {
+    expect(generateShortId(() => 0.123456789)).toBe((0.123456789).toString(36).substring(2, 8).toUpperCase());
+    for (let i = 0; i < 200; i++) expect(generateShortId()).toMatch(/^[0-9A-Z]{0,6}$/);
+  });
+
+  it("can be shorter than 6 chars for short base-36 fractions (same as the old code)", () => {
+    expect(generateShortId(() => 0.5)).toBe("I");
+  });
+});
+
+describe("legacyGuests", () => {
+  it("is adults + children as a string", () => {
+    expect(legacyGuests({ adults: 2, children: 1 })).toBe("3");
+    expect(legacyGuests({ adults: 1, children: 0 })).toBe("1");
+  });
+});
+
 describe("saveLead", () => {
   const lead: LeadInput = {
     property_id: "prop-1", name: "דנה", phone: "972501234567",
@@ -168,7 +188,7 @@ describe("saveLead", () => {
         { data: { id: "conv-1" }, error: null }, // insert
       ],
     });
-    expect(await saveLead(db, lead)).toEqual({ status: "created", id: "conv-1" });
+    expect(await saveLead(db, lead, () => "ABC123")).toEqual({ status: "created", id: "conv-1" });
 
     const [, dupCheck, insert] = queries;
     expect(dupCheck.calls).toEqual(expect.arrayContaining([
@@ -177,7 +197,33 @@ describe("saveLead", () => {
       ["eq", "check_in", "2026-12-10"],
       ["eq", "check_out", "2026-12-12"],
     ]));
-    expect(insert.calls).toContainEqual(["insert", { ...lead, status: "new" }]);
+    expect(insert.calls).toContainEqual([
+      "insert",
+      { ...lead, guests: "2", short_id: "ABC123", status: "new" },
+    ]);
+  });
+
+  it("stores guests as adults + children (infants free) and a generated short_id by default", async () => {
+    const { db, queries } = fakeSupabase({
+      properties: { data: { id: "prop-1" }, error: null },
+      conversations: [{ data: null, error: null }, { data: { id: "conv-2" }, error: null }],
+    });
+    await saveLead(db, { ...lead, adults: 2, children: 3, infants: 1 });
+
+    const insert = queries[2].calls.find(([m]) => m === "insert");
+    const row = insert?.[1] as Record<string, unknown>;
+    expect(row.guests).toBe("5");
+    expect(row.short_id).toMatch(/^[0-9A-Z]{1,6}$/);
+  });
+
+  it("does not generate a short_id for a duplicate", async () => {
+    const { db } = fakeSupabase({
+      properties: { data: { id: "prop-1" }, error: null },
+      conversations: [{ data: { id: "conv-old" }, error: null }],
+    });
+    let calls = 0;
+    await saveLead(db, lead, () => { calls++; return "X"; });
+    expect(calls).toBe(0);
   });
 
   it("returns the existing lead instead of inserting a duplicate", async () => {

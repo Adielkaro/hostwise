@@ -140,17 +140,38 @@ export function validateLead(body: unknown, today: string): LeadValidation {
   };
 }
 
+/**
+ * Same method as /api/sync-sheets and /api/bot: up to 6 uppercase base-36 characters.
+ * Not guaranteed unique (no unique index); the owner approves with "אשר <short_id>".
+ */
+export function generateShortId(random: () => number = Math.random): string {
+  return random().toString(36).substring(2, 8).toUpperCase();
+}
+
+/**
+ * Legacy conversations.guests value. Older writers store it as a string (the raw sheet cell in
+ * /api/sync-sheets, the request value or "" in /api/bot), so this is a string too.
+ * Counts adults + children; infants are free (same as booking-rules.ts).
+ */
+export function legacyGuests(lead: Pick<LeadInput, "adults" | "children">): string {
+  return String(lead.adults + lead.children);
+}
+
 export type SaveLeadResult =
   | { status: "created"; id: string }
   | { status: "duplicate"; id: string }
   | { status: "unknown_property" };
 
 /**
- * Stores a validated lead in conversations (status "new"), unless one already exists for the same
- * property_id + phone + check_in + check_out. Sends nothing.
+ * Stores a validated lead in conversations (status "new", with short_id and the legacy guests field),
+ * unless one already exists for the same property_id + phone + check_in + check_out. Sends nothing.
  * Note: without a unique index, two simultaneous identical requests can still both insert.
  */
-export async function saveLead(db: SupabaseClient, lead: LeadInput): Promise<SaveLeadResult> {
+export async function saveLead(
+  db: SupabaseClient,
+  lead: LeadInput,
+  makeShortId: () => string = generateShortId,
+): Promise<SaveLeadResult> {
   const { data: property, error: propertyError } = await db
     .from("properties")
     .select("id")
@@ -173,7 +194,7 @@ export async function saveLead(db: SupabaseClient, lead: LeadInput): Promise<Sav
 
   const { data: inserted, error: insertError } = await db
     .from("conversations")
-    .insert({ ...lead, status: "new" })
+    .insert({ ...lead, guests: legacyGuests(lead), short_id: makeShortId(), status: "new" })
     .select("id")
     .single();
   if (insertError) throw new Error(`Failed to save lead: ${insertError.message}`);
