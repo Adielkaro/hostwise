@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isDryRun, logDryRun } from "@/lib/whatsapp";
 
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
@@ -32,6 +33,11 @@ export async function POST(req: Request) {
   }
 
   const message = `היי ${name || ""}, תודה שהתעניינת.\n\nנשמח לוודא את הפרטים:\nתאריכים: ${dates || (check_in + " - " + check_out)}\nאורחים: ${guests}\n\nהאם הפרטים נכונים? (כן/לא)`;
+
+  if (isDryRun()) {
+    logDryRun(phone, message);
+    return NextResponse.json({ success: true, conversation: conv, data: { dry_run: true } });
+  }
 
   const res = await fetch(
     `https://graph.facebook.com/v21.0/${PHONE_NUMBER_ID}/messages`,
