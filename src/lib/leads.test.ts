@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  generateShortId, legacyGuests, normalizeIsraeliPhone, saveLead, todayInIsrael, validateLead, type LeadInput,
+  generateShortId, legacyGuests, normalizeIsraeliPhone, saveLead, todayInIsrael, validateLead,
+  type FormAnswers, type LeadInput, type PartialLeadInput,
 } from "./leads";
 import { fakeSupabase } from "./test-utils/fake-supabase";
 
@@ -247,5 +248,59 @@ describe("saveLead", () => {
       conversations: [{ data: null, error: null }, { data: null, error: { message: "insert failed" } }],
     });
     await expect(saveLead(db, lead)).rejects.toThrow(/insert failed/);
+  });
+
+  describe("partial leads and form answers", () => {
+    const partial: PartialLeadInput = { ...lead, check_in: null, check_out: null, adults: null, children: null, infants: null };
+    const formAnswers: FormAnswers = {
+      answers: [{ question: "יש חיות?", answer: "כלב קטן", column: "שאלה 1" }],
+      raw_dates: "סוף אוגוסט",
+      raw_guests: "הרבה",
+    };
+
+    it("saves a lead without dates or guests, with form_answers", async () => {
+      const { db, queries } = fakeSupabase({
+        properties: { data: { id: "prop-1" }, error: null },
+        conversations: [{ data: null, error: null }, { data: { id: "conv-3" }, error: null }],
+      });
+      expect(await saveLead(db, partial, () => "P1", { formAnswers })).toEqual({ status: "created", id: "conv-3" });
+      expect(queries[2].calls).toContainEqual([
+        "insert",
+        { ...partial, guests: "", short_id: "P1", status: "new", form_answers: formAnswers },
+      ]);
+    });
+
+    it("dedupes a lead without dates on phone + raw dates text", async () => {
+      const { db, queries } = fakeSupabase({
+        properties: { data: { id: "prop-1" }, error: null },
+        conversations: [{ data: { id: "conv-old" }, error: null }],
+      });
+      expect(await saveLead(db, partial, undefined, { formAnswers })).toEqual({ status: "duplicate", id: "conv-old" });
+      expect(queries[1].calls).toEqual(expect.arrayContaining([
+        ["eq", "phone", "972501234567"],
+        ["is", "check_in", null],
+        ["eq", "form_answers->>raw_dates", "סוף אוגוסט"],
+      ]));
+    });
+
+    it("dedupes on dates when only the guests are missing", async () => {
+      const { db, queries } = fakeSupabase({
+        properties: { data: { id: "prop-1" }, error: null },
+        conversations: [{ data: null, error: null }, { data: { id: "conv-4" }, error: null }],
+      });
+      await saveLead(db, { ...lead, adults: null, children: null, infants: null }, () => "P2", { formAnswers });
+      expect(queries[1].calls).toContainEqual(["eq", "check_in", "2026-12-10"]);
+      expect(queries[1].calls.some(([m]) => m === "is")).toBe(false);
+    });
+
+    it("does not write form_answers when none are given", async () => {
+      const { db, queries } = fakeSupabase({
+        properties: { data: { id: "prop-1" }, error: null },
+        conversations: [{ data: null, error: null }, { data: { id: "conv-5" }, error: null }],
+      });
+      await saveLead(db, lead, () => "P3");
+      const row = queries[2].calls.find(([m]) => m === "insert")?.[1] as Record<string, unknown>;
+      expect(row).not.toHaveProperty("form_answers");
+    });
   });
 });

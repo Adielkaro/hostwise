@@ -53,10 +53,13 @@ describe("syncPropertySheet", () => {
       property_id: "prop-1",
       ok: true,
       rows_read: 4,
+      parsed: 2,
+      needs_review: 0,
+      past: 1,
       created: 1,
       duplicates: 1,
-      rejected: 2,
-      rejection_reasons: { invalid_phone: 1, past_check_in: 1 },
+      rejected: 1,
+      rejection_reasons: { invalid_phone: 1 },
     });
     expect(fetchFn.mock.calls[0][0]).toBe(
       "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUv/export?format=csv&gid=5",
@@ -75,6 +78,80 @@ describe("syncPropertySheet", () => {
     for (const secret of ["דנה", "רון", "0501234567", "050-123-4567", "972501234567", "12345"]) {
       expect(text).not.toContain(secret);
     }
+  });
+
+  describe("free-text form sheets", () => {
+    const REAL_HEADER =
+      'מקור,תאריך,שם מלא,פלאפון,מייל,באילו תאריכים החופשה שלכם?,"כמה מבוגרים, ילדים ותינוקות תהיו?",שאלה 1,שאלה 2,הערות';
+    const SUBMITTED = "2026-11-20T10:00:00.000Z";
+    const ROW_OK = `ig,${SUBMITTED},נועה בדיקה,972521112233,noa@example.com,18-20.8,2 מבוגרים 4 ילדים,כן,,בלי גלוטן`;
+    const ROW_FUZZY = `fb,${SUBMITTED},עומר בדיקה,0531112233,,אחרי החגים,זוג,,,`;
+    const ROW_EXTRA_Q = `ig,${SUBMITTED},טל בדיקה,0541112233,,1-3.9,3,לא,בערב,`;
+    const ROW_PAST = `ig,2026-06-04T10:00:00.000Z,גיל בדיקה,0551112233,,18-20.8,2,,,`;
+    const QUESTIONS: FakeResult = {
+      data: [{ question: "יש לכם חיות מחמד?", order_index: 1, created_at: "2026-01-01T00:00:00Z" }],
+      error: null,
+    };
+
+    it("saves parsed and incomplete leads with form_answers and reports the new counts", async () => {
+      const csv = [REAL_HEADER, ROW_OK, ROW_FUZZY, ROW_EXTRA_Q, ROW_PAST].join("\n");
+      const { db, queries } = fakeSupabase({
+        property_questions: QUESTIONS,
+        properties: PROPERTY_FOUND,
+        conversations: [NO_DUPLICATE, inserted("c1"), NO_DUPLICATE, inserted("c2"), NO_DUPLICATE, inserted("c3")],
+      });
+
+      const report = await syncPropertySheet("prop-1", SHEET, { db, fetchFn: fetchReturning(csvResponse(csv)), today: TODAY });
+
+      expect(report).toEqual({
+        property_id: "prop-1", ok: true, rows_read: 4, parsed: 2, needs_review: 2, past: 1,
+        created: 3, duplicates: 0, rejected: 0, rejection_reasons: {},
+      });
+      const inserts = queries
+        .flatMap((q) => q.calls.filter(([m]) => m === "insert"))
+        .map(([, row]) => row as Record<string, unknown>);
+      expect(inserts[0]).toMatchObject({
+        phone: "972521112233", check_in: "2027-08-18", check_out: "2027-08-20", adults: 2, children: 4,
+        form_answers: {
+          answers: [
+            { question: "מקור", answer: "ig" },
+            { question: "מייל", answer: "noa@example.com" },
+            { question: "יש לכם חיות מחמד?", answer: "כן", column: "שאלה 1" },
+            { question: "הערות", answer: "בלי גלוטן" },
+          ],
+        },
+      });
+      expect(inserts[1]).toMatchObject({
+        phone: "972531112233", check_in: null, check_out: null, adults: 2, status: "new",
+        form_answers: { raw_dates: "אחרי החגים" },
+      });
+      expect(inserts[2].form_answers).toMatchObject({
+        answers: expect.arrayContaining([{ question: null, answer: "בערב", column: "שאלה 2" }]),
+      });
+    });
+
+    it("logs a counts-only summary, without names, phones or answers", async () => {
+      const csv = [REAL_HEADER, ROW_OK, ROW_FUZZY].join("\n");
+      const { db } = fakeSupabase({
+        property_questions: QUESTIONS,
+        properties: PROPERTY_FOUND,
+        conversations: [NO_DUPLICATE, inserted("c1"), NO_DUPLICATE, inserted("c2")],
+      });
+      await syncPropertySheet("prop-1", SHEET, { db, fetchFn: fetchReturning(csvResponse(csv)), today: TODAY });
+      const text = loggedText();
+      expect(text).toContain("read 2, parsed 1, needs_review 1, past 0, created 2, duplicates 0, rejected 0");
+      for (const secret of ["נועה", "עומר", "972521112233", "0531112233", "noa@example.com", "בלי גלוטן", "אחרי החגים"]) {
+        expect(text).not.toContain(secret);
+      }
+    });
+
+    it("fails without saving when the questions cannot be loaded", async () => {
+      const { db, queries } = fakeSupabase({ property_questions: { data: null, error: { message: "boom" } } });
+      const csv = [REAL_HEADER, ROW_OK].join("\n");
+      const report = await syncPropertySheet("prop-1", SHEET, { db, fetchFn: fetchReturning(csvResponse(csv)), today: TODAY });
+      expect(report).toMatchObject({ ok: false, error: "questions_failed", created: 0 });
+      expect(queries.some((q) => q.table === "conversations")).toBe(false);
+    });
   });
 
   it("rejects a link that is not a Google Sheet without fetching", async () => {
@@ -158,7 +235,10 @@ describe("syncAllSheets", () => {
 
     const result = await syncAllSheets({ db, fetchFn, today: TODAY });
 
-    expect(result).toMatchObject({ properties: 2, created: 1, duplicates: 0, rejected: 1, failed_properties: 1 });
+    expect(result).toMatchObject({
+      properties: 2, rows_read: 2, parsed: 1, needs_review: 0, past: 0, created: 1, duplicates: 0, rejected: 1, failed_properties: 1,
+    });
+    expect(loggedText()).toContain("[sheet-sync] all: properties 2, failed 1, read 2, parsed 1");
     expect(result.results.map((r) => [r.property_id, r.ok, r.error])).toEqual([
       ["prop-1", true, undefined],
       ["prop-2", false, "invalid_url"],
@@ -168,7 +248,8 @@ describe("syncAllSheets", () => {
   it("returns zero properties when none have a link", async () => {
     const { db } = fakeSupabase({ property_connections: { data: [], error: null } });
     expect(await syncAllSheets({ db, today: TODAY })).toEqual({
-      properties: 0, created: 0, duplicates: 0, rejected: 0, failed_properties: 0, results: [],
+      properties: 0, rows_read: 0, parsed: 0, needs_review: 0, past: 0,
+      created: 0, duplicates: 0, rejected: 0, failed_properties: 0, results: [],
     });
   });
 

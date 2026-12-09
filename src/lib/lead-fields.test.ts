@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { FIELD_TITLES, buildTitleLookup, normalizeTitle, toIsoDate, toLang } from "./lead-fields";
+import { FIELD_TITLES, buildTitleLookup, classifyHeader, normalizeTitle, toIsoDate, toLang } from "./lead-fields";
 
 describe("FIELD_TITLES", () => {
   it("matches the copy in docs/apps-script-leads.gs", () => {
@@ -37,6 +37,52 @@ describe("normalizeTitle / buildTitleLookup", () => {
     expect(lookup.get("check in")).toBe("check_in");
     expect(lookup.get("תינוקות")).toBe("infants");
     expect(lookup.get("חותמת זמן")).toBeUndefined();
+  });
+});
+
+describe("classifyHeader", () => {
+  it.each([
+    // exact titles, as before
+    ["שם", { kind: "field", field: "name" }],
+    ["תאריך כניסה", { kind: "field", field: "check_in" }],
+    ["מבוגרים", { kind: "field", field: "adults" }],
+    // titles that contain a keyword
+    ["שם מלא", { kind: "field", field: "name" }],
+    ["שם האורח", { kind: "field", field: "name" }],
+    ["Your name", { kind: "field", field: "name" }],
+    ["פלאפון", { kind: "field", field: "phone" }],
+    ["מספר נייד לחזרה", { kind: "field", field: "phone" }],
+    ["Mobile phone", { kind: "field", field: "phone" }],
+    ["באילו תאריכים החופשה שלכם?", { kind: "dates" }],
+    ["תאריכי החופשה", { kind: "dates" }],
+    ["מתי החופשה?", { kind: "dates" }],
+    ["Vacation dates", { kind: "dates" }],
+    ["תאריך כניסה ויציאה", { kind: "dates" }],
+    ["מועד כניסה", { kind: "field", field: "check_in" }],
+    ["Departure date", { kind: "field", field: "check_out" }],
+    ["כמה מבוגרים, ילדים ותינוקות תהיו?", { kind: "guests" }],
+    ["כמה מבוגרים וילדים?", { kind: "guests" }],
+    ["How many adults and children?", { kind: "guests" }],
+    ["מספר אורחים", { kind: "guests" }],
+    ["כמה מבוגרים?", { kind: "field", field: "adults" }],
+    ["כמה ילדים?", { kind: "field", field: "children" }],
+    // the timestamp column is not a stay date
+    ["תאריך", { kind: "submitted_at" }],
+    ["חותמת זמן", { kind: "submitted_at" }],
+    ["Timestamp", { kind: "submitted_at" }],
+    // property questions
+    ["שאלה 1", { kind: "question", number: 1 }],
+    ["שאלה3", { kind: "question", number: 3 }],
+    ["Question 12", { kind: "question", number: 12 }],
+    // everything else
+    ["הערות", { kind: "other" }],
+    ["מקור", { kind: "other" }],
+    ["מייל", { kind: "other" }],
+    ["Email", { kind: "other" }],
+    ["איך שמעתם עלינו?", { kind: "other" }], // contains the letters of "שם" but not the word
+    ["", { kind: "other" }],
+  ])("%j", (title, expected) => {
+    expect(classifyHeader(title)).toEqual(expected);
   });
 });
 
