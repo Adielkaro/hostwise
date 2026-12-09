@@ -6,7 +6,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { LeadField } from "./lead-fields";
 import { saveLead, todayInIsrael } from "./leads";
-import { parseLeadSheet, rejectionReasons, toCsvExportUrl, type RejectionReason } from "./sheets";
+import {
+  orderQuestions, parseLeadSheet, rejectionReasons, toCsvExportUrl, type PropertyQuestion, type RejectionReason,
+} from "./sheets";
 
 export type SyncError =
   | "invalid_url" // not a docs.google.com spreadsheet link
@@ -15,6 +17,7 @@ export type SyncError =
   | "empty"
   | "missing_columns"
   | "unknown_property"
+  | "questions_failed" // could not load property_questions; nothing was saved
   | "save_failed"; // database error; the rest of the sheet was skipped
 
 export interface SyncReport {
@@ -24,8 +27,18 @@ export interface SyncReport {
   missing_columns?: LeadField[];
   /** Non-blank data rows in the sheet. */
   rows_read: number;
+  /** Rows whose dates and guests were read and validated (created or duplicate). */
+  parsed: number;
+  /**
+   * Saved rows (created or duplicate) that need a look: dates or guests unreadable (saved without
+   * them, raw text in form_answers), or a "שאלה N" answer with no Nth property question.
+   */
+  needs_review: number;
+  /** Rows whose check-in already passed: skipped. */
+  past: number;
   created: number;
   duplicates: number;
+  /** Rows that cannot be saved (e.g. invalid phone). */
   rejected: number;
   /** Rejected rows per reason. A row with several problems counts under each of them. */
   rejection_reasons: Partial<Record<RejectionReason, number>>;
@@ -43,7 +56,28 @@ export interface SyncDeps {
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 function emptyReport(propertyId: string): SyncReport {
-  return { property_id: propertyId, ok: true, rows_read: 0, created: 0, duplicates: 0, rejected: 0, rejection_reasons: {} };
+  return {
+    property_id: propertyId, ok: true, rows_read: 0, parsed: 0, needs_review: 0, past: 0,
+    created: 0, duplicates: 0, rejected: 0, rejection_reasons: {},
+  };
+}
+
+/** Counts only: safe for Vercel logs (no names, phones or answers). */
+function summary(r: Pick<SyncReport, "rows_read" | "parsed" | "needs_review" | "past" | "created" | "duplicates" | "rejected">) {
+  return (
+    `read ${r.rows_read}, parsed ${r.parsed}, needs_review ${r.needs_review}, past ${r.past}, ` +
+    `created ${r.created}, duplicates ${r.duplicates}, rejected ${r.rejected}`
+  );
+}
+
+/** The property's questions in form order ("שאלה 1" = index 0). Throws on a database error. */
+export async function loadQuestions(db: SupabaseClient, propertyId: string): Promise<Array<string | null>> {
+  const { data, error } = await db
+    .from("property_questions")
+    .select("question, order_index, created_at")
+    .eq("property_id", propertyId);
+  if (error) throw new Error(`Failed to load property questions: ${error.message}`);
+  return orderQuestions((data ?? []) as PropertyQuestion[]);
 }
 
 function fail(report: SyncReport, error: SyncError): SyncReport {
@@ -86,7 +120,15 @@ export async function syncPropertySheet(propertyId: string, sheetsUrl: string, d
     return fail(report, "fetch_failed");
   }
 
-  const parsed = parseLeadSheet(csv, propertyId, today);
+  let questions: Array<string | null>;
+  try {
+    questions = await loadQuestions(db, propertyId);
+  } catch {
+    // The message can include database details; do not log it.
+    return fail(report, "questions_failed");
+  }
+
+  const parsed = parseLeadSheet(csv, propertyId, today, questions);
   if (!parsed.ok) {
     if (parsed.missing) report = { ...report, missing_columns: parsed.missing };
     return fail(report, parsed.error);
@@ -94,7 +136,11 @@ export async function syncPropertySheet(propertyId: string, sheetsUrl: string, d
 
   report.rows_read = parsed.rows.length;
   for (const row of parsed.rows) {
-    if (!row.ok) {
+    if (row.status === "past") {
+      report.past++;
+      continue;
+    }
+    if (row.status === "rejected") {
       report.rejected++;
       for (const reason of rejectionReasons(row.errors)) {
         report.rejection_reasons[reason] = (report.rejection_reasons[reason] ?? 0) + 1;
@@ -102,10 +148,12 @@ export async function syncPropertySheet(propertyId: string, sheetsUrl: string, d
       continue;
     }
     try {
-      const result = await saveLead(db, row.lead);
+      const result = await saveLead(db, row.lead, undefined, { formAnswers: row.form_answers });
       if (result.status === "unknown_property") return fail(report, "unknown_property");
       if (result.status === "created") report.created++;
       else report.duplicates++;
+      if (row.status === "parsed") report.parsed++;
+      if (row.status === "incomplete" || row.unmatched_questions > 0) report.needs_review++;
     } catch (e) {
       // saveLead's message can include database details; log only which step failed.
       const step = e instanceof Error ? e.message.split(":")[0] : "unknown error";
@@ -114,15 +162,16 @@ export async function syncPropertySheet(propertyId: string, sheetsUrl: string, d
     }
   }
 
-  console.log(
-    `[sheet-sync] property ${propertyId}: read ${report.rows_read}, created ${report.created}, ` +
-      `duplicates ${report.duplicates}, rejected ${report.rejected} ${JSON.stringify(report.rejection_reasons)}`,
-  );
+  console.log(`[sheet-sync] property ${propertyId}: ${summary(report)} ${JSON.stringify(report.rejection_reasons)}`);
   return report;
 }
 
 export interface SyncAllResult {
   properties: number;
+  rows_read: number;
+  parsed: number;
+  needs_review: number;
+  past: number;
   created: number;
   duplicates: number;
   rejected: number;
@@ -149,12 +198,22 @@ export async function syncAllSheets(deps: SyncDeps): Promise<SyncAllResult> {
     results.push(await syncPropertySheet(c.property_id, c.sheets_url, { ...deps, today }));
   }
 
-  return {
+  const total = (key: "rows_read" | "parsed" | "needs_review" | "past" | "created" | "duplicates" | "rejected") =>
+    results.reduce((n, r) => n + r[key], 0);
+  const result: SyncAllResult = {
     properties: results.length,
-    created: results.reduce((n, r) => n + r.created, 0),
-    duplicates: results.reduce((n, r) => n + r.duplicates, 0),
-    rejected: results.reduce((n, r) => n + r.rejected, 0),
+    rows_read: total("rows_read"),
+    parsed: total("parsed"),
+    needs_review: total("needs_review"),
+    past: total("past"),
+    created: total("created"),
+    duplicates: total("duplicates"),
+    rejected: total("rejected"),
     failed_properties: results.filter((r) => !r.ok).length,
     results,
   };
+  console.log(
+    `[sheet-sync] all: properties ${result.properties}, failed ${result.failed_properties}, ${summary(result)}`,
+  );
+  return result;
 }

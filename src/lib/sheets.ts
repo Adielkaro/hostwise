@@ -3,8 +3,11 @@
  * "Anyone with the link can view" so its CSV export can be fetched without credentials.
  * Fetching and saving live in src/lib/sheet-sync.ts.
  */
-import { buildTitleLookup, normalizeTitle, toIsoDate, toLang, type LeadField } from "./lead-fields";
-import { validateLead, type LeadInput } from "./leads";
+import { parseDateRange, parseGuests, parseSubmittedAt, type DateRange, type GuestCounts } from "./free-text";
+import { classifyHeader, toLang, type LeadField } from "./lead-fields";
+import {
+  normalizeIsraeliPhone, validateLead, type FormAnswer, type FormAnswers, type LeadInput, type PartialLeadInput,
+} from "./leads";
 
 const SHEETS_HOST = "docs.google.com";
 
@@ -88,68 +91,229 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-/** Columns that must exist in the header row for the sheet to be importable. */
-export const REQUIRED_COLUMNS: readonly LeadField[] = ["phone", "check_in", "check_out", "adults"];
-
 export type ColumnMap = Partial<Record<LeadField, number>>;
 
-/** Maps header cells to fields by title. Unknown columns (e.g. the form timestamp) are ignored; the first match wins. */
-export function mapColumns(header: readonly string[]): { columns: ColumnMap; missing: LeadField[] } {
-  const lookup = buildTitleLookup();
-  const columns: ColumnMap = {};
-  header.forEach((title, index) => {
-    const field = lookup.get(normalizeTitle(title));
-    if (field && columns[field] === undefined) columns[field] = index;
-  });
-  const missing = REQUIRED_COLUMNS.filter((f) => columns[f] === undefined);
-  return { columns, missing };
+/** Where everything is in the sheet: column indexes by role (see classifyHeader). */
+export interface SheetLayout {
+  /** Lead fields in their own columns (first matching column wins). */
+  columns: ColumnMap;
+  /** One free-text column with the whole stay, used when there are no separate check-in/out columns. */
+  dates?: number;
+  /** One free-text column with the whole party, used when there is no separate adults column. */
+  guests?: number;
+  /** Form timestamp: the reference for dates written without a year. */
+  submittedAt?: number;
+  /** "שאלה N" columns. */
+  questions: Array<{ index: number; number: number; title: string }>;
+  /** Notes and any column not recognized (or a second column of a role already taken). */
+  others: Array<{ index: number; title: string }>;
 }
 
+/**
+ * Maps header cells to roles. Required: a phone column, the stay (one dates column or check-in +
+ * check-out columns) and the party (one guests column or an adults column). Missing parts are
+ * reported as the separate-column fields (check_in, check_out, adults). Untitled columns are ignored.
+ */
+export function mapColumns(header: readonly string[]): SheetLayout & { missing: LeadField[] } {
+  const layout: SheetLayout = { columns: {}, questions: [], others: [] };
+  header.forEach((rawTitle, index) => {
+    const title = rawTitle.trim().slice(0, MAX_TITLE_LENGTH);
+    if (!title) return;
+    const kind = classifyHeader(title);
+    if (kind.kind === "field" && layout.columns[kind.field] === undefined) layout.columns[kind.field] = index;
+    else if (kind.kind === "dates" && layout.dates === undefined) layout.dates = index;
+    else if (kind.kind === "guests" && layout.guests === undefined) layout.guests = index;
+    else if (kind.kind === "submitted_at" && layout.submittedAt === undefined) layout.submittedAt = index;
+    else if (kind.kind === "question") layout.questions.push({ index, number: kind.number, title });
+    else layout.others.push({ index, title });
+  });
+
+  const { columns } = layout;
+  const missing: LeadField[] = [];
+  if (columns.phone === undefined) missing.push("phone");
+  if (layout.dates === undefined) {
+    if (columns.check_in === undefined) missing.push("check_in");
+    if (columns.check_out === undefined) missing.push("check_out");
+  }
+  if (layout.guests === undefined && columns.adults === undefined) missing.push("adults");
+  return { ...layout, missing };
+}
+
+/** property_questions row, as loaded by the sync. */
+export interface PropertyQuestion {
+  question: string | null;
+  order_index: number | null;
+  created_at: string | null;
+}
+
+/** Question texts in form order: order_index (missing last), then created_at. "שאלה 1" = the first. */
+export function orderQuestions(rows: readonly PropertyQuestion[]): Array<string | null> {
+  const key = (n: number | null) => (typeof n === "number" ? n : Number.POSITIVE_INFINITY);
+  return [...rows]
+    .sort((a, b) => key(a.order_index) - key(b.order_index) || (a.created_at ?? "").localeCompare(b.created_at ?? ""))
+    .map((r) => (typeof r.question === "string" && r.question.trim() !== "" ? r.question.trim() : null));
+}
+
+const MAX_ANSWER_LENGTH = 2000;
+const MAX_TITLE_LENGTH = 200;
+
+/**
+ * Form answers of one row. Empty answers are skipped. Guest text is kept as plain strings (capped
+ * in length) and never interpreted. `unmatched` = answered "שאלה N" columns with no Nth question.
+ */
+export function buildFormAnswers(
+  cells: readonly string[],
+  layout: Pick<SheetLayout, "questions" | "others">,
+  questions: ReadonlyArray<string | null>,
+): { answers: FormAnswer[]; unmatched: number } {
+  const answers: FormAnswer[] = [];
+  let unmatched = 0;
+  const value = (index: number) => (cells[index] ?? "").trim().slice(0, MAX_ANSWER_LENGTH);
+
+  const columns = [
+    ...layout.questions.map((q) => ({ ...q, isQuestion: true })),
+    ...layout.others.map((o) => ({ ...o, number: 0, isQuestion: false })),
+  ].sort((a, b) => a.index - b.index);
+
+  for (const col of columns) {
+    const answer = value(col.index);
+    if (!answer) continue;
+    if (col.isQuestion) {
+      const question = questions[col.number - 1] ?? null;
+      if (question === null) unmatched++;
+      answers.push({ question, answer, column: col.title });
+    } else {
+      answers.push({ question: col.title, answer });
+    }
+  }
+  return { answers, unmatched };
+}
+
+/** row = 1-based row number in the sheet (the header is row 1), for the owner to find it. */
 export type SheetRow =
-  /** row = 1-based row number in the sheet (the header is row 1), for the owner to find it. */
-  | { row: number; ok: true; lead: LeadInput }
-  | { row: number; ok: false; errors: string[] };
+  /** Dates and guests read and validated. */
+  | { row: number; status: "parsed"; lead: LeadInput; form_answers?: FormAnswers; unmatched_questions: number }
+  /** Valid phone, but dates and/or guests unreadable: saved without them, raw text in form_answers. */
+  | { row: number; status: "incomplete"; lead: PartialLeadInput; form_answers: FormAnswers; unmatched_questions: number }
+  /** Check-in already passed: skipped. */
+  | { row: number; status: "past" }
+  /** Cannot be saved (bad phone, name too long...): validateLead's errors. */
+  | { row: number; status: "rejected"; errors: string[] };
 
 export type ParsedSheet =
   | { ok: true; rows: SheetRow[] }
   | { ok: false; error: "empty" | "missing_columns"; missing?: LeadField[] };
 
+const isPastError = (e: string) => e === "check_in is in the past";
+const isDateError = (e: string) => !isPastError(e) && (e.startsWith("check_in") || e.startsWith("check_out"));
+const isGuestError = (e: string) => /^(adults|children|infants)\b/.test(e);
+
+/** Whole number from a separate guests column; "" = not given. */
+function toCount(value: string): number | null | undefined {
+  if (value === "") return undefined;
+  return /^\d{1,3}$/.test(value) ? Number(value) : null;
+}
+
 /**
- * Turns CSV text into one result per non-blank data row: a validated lead or validateLead's errors.
- * The header is the first line. Dates are converted with toIsoDate, the language with toLang.
+ * Turns CSV text into one result per non-blank data row (see SheetRow). The header is the first line.
+ * Free-text dates and guests are parsed with free-text.ts; dates without a year are resolved
+ * against the row's submission date (else `today`). `questions` = orderQuestions(property_questions).
  * Pure: `today` is passed in.
  */
-export function parseLeadSheet(csv: string, propertyId: string, today: string): ParsedSheet {
+export function parseLeadSheet(
+  csv: string,
+  propertyId: string,
+  today: string,
+  questions: ReadonlyArray<string | null> = [],
+): ParsedSheet {
   const table = parseCsv(csv);
   if (table.length < 1 || isBlank(table[0])) return { ok: false, error: "empty" };
-  const { columns, missing } = mapColumns(table[0]);
+  const { missing, ...layout } = mapColumns(table[0]);
   if (missing.length > 0) return { ok: false, error: "missing_columns", missing };
-
-  const cell = (cells: string[], field: LeadField): string | undefined => {
-    const index = columns[field];
-    if (index === undefined) return undefined;
-    const value = (cells[index] ?? "").trim();
-    return value === "" ? undefined : value;
-  };
+  const { columns } = layout;
+  const separateDates = columns.check_in !== undefined && columns.check_out !== undefined;
+  const separateGuests = columns.adults !== undefined;
 
   const rows: SheetRow[] = [];
   table.forEach((cells, i) => {
     if (i === 0 || isBlank(cells)) return;
-    const lang = cell(cells, "lang");
-    const body = {
-      property_id: propertyId,
-      name: cell(cells, "name") ?? null,
-      phone: cell(cells, "phone") ?? "",
-      check_in: toIsoDate(cell(cells, "check_in")),
-      check_out: toIsoDate(cell(cells, "check_out")),
-      adults: cell(cells, "adults") ?? "",
-      children: cell(cells, "children"),
-      infants: cell(cells, "infants"),
-      lang: lang === undefined ? undefined : toLang(lang),
-    };
-    const result = validateLead(body, today);
     const row = i + 1;
-    rows.push(result.ok ? { row, ok: true, lead: result.lead } : { row, ok: false, errors: result.errors });
+    const at = (index: number | undefined) => (index === undefined ? "" : (cells[index] ?? "").trim());
+    const field = (f: LeadField) => at(columns[f]);
+
+    const reference = parseSubmittedAt(at(layout.submittedAt)) ?? today;
+    let rawDates: string;
+    let dates: DateRange | null;
+    if (separateDates) {
+      const [from, to] = [field("check_in"), field("check_out")];
+      rawDates = from || to ? `${from} - ${to}` : "";
+      dates = from && to ? parseDateRange(rawDates, reference) : null;
+    } else {
+      rawDates = at(layout.dates);
+      dates = parseDateRange(rawDates, reference);
+    }
+
+    let rawGuests: string;
+    let guests: GuestCounts | null;
+    if (separateGuests) {
+      const raw = [field("adults"), field("children"), field("infants")];
+      rawGuests = raw.some(Boolean) ? raw.join(" / ") : "";
+      const [adults, children, infants] = raw.map(toCount);
+      guests = typeof adults === "number" && children !== null && infants !== null
+        ? { adults, children: children ?? 0, infants: infants ?? 0 }
+        : null;
+    } else {
+      rawGuests = at(layout.guests);
+      guests = parseGuests(rawGuests);
+    }
+
+    const name = field("name") || null;
+    const lang = field("lang") ? toLang(field("lang")) : "he";
+    const result = validateLead(
+      {
+        property_id: propertyId, name, phone: field("phone"), lang,
+        check_in: dates?.check_in ?? "", check_out: dates?.check_out ?? "",
+        adults: guests?.adults ?? "", children: guests?.children, infants: guests?.infants,
+      },
+      today,
+    );
+
+    const { answers, unmatched } = buildFormAnswers(cells, layout, questions);
+    if (result.ok) {
+      const form_answers = answers.length > 0 ? { answers } : undefined;
+      rows.push({ row, status: "parsed", lead: result.lead, form_answers, unmatched_questions: unmatched });
+      return;
+    }
+
+    const { errors } = result;
+    if (errors.some((e) => !isDateError(e) && !isGuestError(e) && !isPastError(e))) {
+      rows.push({ row, status: "rejected", errors });
+      return;
+    }
+    if (errors.some(isPastError)) {
+      rows.push({ row, status: "past" });
+      return;
+    }
+
+    const okDates = dates !== null && !errors.some(isDateError) ? dates : null;
+    const okGuests = guests !== null && !errors.some(isGuestError) ? guests : null;
+    const form_answers: FormAnswers = {
+      answers,
+      ...(okDates ? {} : { raw_dates: rawDates.slice(0, MAX_ANSWER_LENGTH) }),
+      ...(okGuests ? {} : { raw_guests: rawGuests.slice(0, MAX_ANSWER_LENGTH) }),
+    };
+    const lead: PartialLeadInput = {
+      property_id: propertyId,
+      name,
+      phone: normalizeIsraeliPhone(field("phone")) as string, // no phone error, so it is valid
+      check_in: okDates?.check_in ?? null,
+      check_out: okDates?.check_out ?? null,
+      adults: okGuests?.adults ?? null,
+      children: okGuests?.children ?? null,
+      infants: okGuests?.infants ?? null,
+      lang,
+    };
+    rows.push({ row, status: "incomplete", lead, form_answers, unmatched_questions: unmatched });
   });
   return { ok: true, rows };
 }

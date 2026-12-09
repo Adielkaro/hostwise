@@ -157,20 +157,55 @@ export function legacyGuests(lead: Pick<LeadInput, "adults" | "children">): stri
   return String(lead.adults + lead.children);
 }
 
+/**
+ * A sheet lead whose dates or guests could not be read from the guest's free text.
+ * Saved anyway (status "new") so the bot can ask; the raw answers are in form_answers.
+ */
+export interface PartialLeadInput extends Omit<LeadInput, "check_in" | "check_out" | "adults" | "children" | "infants"> {
+  check_in: string | null;
+  check_out: string | null;
+  adults: number | null;
+  children: number | null;
+  infants: number | null;
+}
+
+/**
+ * One form answer. Guest-written text: stored as data only, never interpreted.
+ * - Property question ("שאלה N"): question = the question text from property_questions, or null if
+ *   the property has no Nth question; column = the sheet header.
+ * - Any other column (notes etc.): question = the sheet header, no column.
+ */
+export interface FormAnswer {
+  question: string | null;
+  answer: string;
+  column?: string;
+}
+
+/** conversations.form_answers (jsonb). raw_* are present only when that part could not be parsed. */
+export interface FormAnswers {
+  answers: FormAnswer[];
+  raw_dates?: string;
+  raw_guests?: string;
+}
+
 export type SaveLeadResult =
   | { status: "created"; id: string }
   | { status: "duplicate"; id: string }
   | { status: "unknown_property" };
 
 /**
- * Stores a validated lead in conversations (status "new", with short_id and the legacy guests field),
+ * Stores a lead in conversations (status "new", with short_id and the legacy guests field),
  * unless one already exists for the same property_id + phone + check_in + check_out. Sends nothing.
+ * A lead without dates (PartialLeadInput) is deduped on property_id + phone + no check_in +
+ * the same form_answers.raw_dates instead, so the daily re-read of the sheet does not duplicate it.
+ * form_answers is written only when given (requires the form_answers column, see supabase/migrations).
  * Note: without a unique index, two simultaneous identical requests can still both insert.
  */
 export async function saveLead(
   db: SupabaseClient,
-  lead: LeadInput,
+  lead: LeadInput | PartialLeadInput,
   makeShortId: () => string = generateShortId,
+  options: { formAnswers?: FormAnswers } = {},
 ): Promise<SaveLeadResult> {
   const { data: property, error: propertyError } = await db
     .from("properties")
@@ -180,21 +215,29 @@ export async function saveLead(
   if (propertyError) throw new Error(`Failed to look up property: ${propertyError.message}`);
   if (!property) return { status: "unknown_property" };
 
-  const { data: existing, error: existingError } = await db
+  let duplicateQuery = db
     .from("conversations")
     .select("id")
     .eq("property_id", lead.property_id)
-    .eq("phone", lead.phone)
-    .eq("check_in", lead.check_in)
-    .eq("check_out", lead.check_out)
-    .limit(1)
-    .maybeSingle();
+    .eq("phone", lead.phone);
+  duplicateQuery =
+    lead.check_in && lead.check_out
+      ? duplicateQuery.eq("check_in", lead.check_in).eq("check_out", lead.check_out)
+      : duplicateQuery.is("check_in", null).eq("form_answers->>raw_dates", options.formAnswers?.raw_dates ?? "");
+  const { data: existing, error: existingError } = await duplicateQuery.limit(1).maybeSingle();
   if (existingError) throw new Error(`Failed to check for duplicates: ${existingError.message}`);
   if (existing) return { status: "duplicate", id: String((existing as { id: unknown }).id) };
 
+  const guests = lead.adults === null ? "" : legacyGuests({ adults: lead.adults, children: lead.children ?? 0 });
   const { data: inserted, error: insertError } = await db
     .from("conversations")
-    .insert({ ...lead, guests: legacyGuests(lead), short_id: makeShortId(), status: "new" })
+    .insert({
+      ...lead,
+      guests,
+      short_id: makeShortId(),
+      status: "new",
+      ...(options.formAnswers ? { form_answers: options.formAnswers } : {}),
+    })
     .select("id")
     .single();
   if (insertError) throw new Error(`Failed to save lead: ${insertError.message}`);

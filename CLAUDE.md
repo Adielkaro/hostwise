@@ -65,12 +65,17 @@ Lead sources:
   "anyone with the link can view" and its link goes in `property_connections.sheets_url`. `GET /api/auto-sync`
   (Vercel cron, daily) syncs every property with a link; `POST /api/sync-sheets` `{ property_id }` syncs one. Both
   require `Authorization: Bearer ${CRON_SECRET}`. Logic in `src/lib/sheet-sync.ts` (I/O) and `src/lib/sheets.ts`
-  (pure): link -> CSV export URL (only `docs.google.com`, keeps `gid`), RFC 4180 CSV parsing, columns matched by
-  header title via `FIELD_TITLES` (`src/lib/lead-fields.ts`), dates `D/M/YYYY` or `YYYY-MM-DD` (day first: the
-  sheet's locale must not be US), then `validateLead` / `saveLead` (status `new`, dedupe, no WhatsApp). Every run
-  re-reads the whole sheet; existing leads count as duplicates and past check-ins as rejected (`past_check_in`).
-  Returns per property `rows_read`, `created`, `duplicates`, `rejected`, `rejection_reasons`, `error`. Logs no names
-  or phones.
+  (pure): link -> CSV export URL (only `docs.google.com`, keeps `gid`), RFC 4180 CSV parsing, columns classified by
+  `classifyHeader` (`src/lib/lead-fields.ts`: exact `FIELD_TITLES`, then "contains" keywords). Real forms use free
+  text: one dates column ("באילו תאריכים...") and one guests column ("כמה מבוגרים, ילדים..."), parsed by
+  `src/lib/free-text.ts` (day first; no year = first year where check-in is not before the `תאריך` / timestamp
+  column, else today). `שאלה N` columns map to the Nth `property_questions` row (order_index, then created_at); those,
+  notes and unknown columns go to `conversations.form_answers` (jsonb, migration `20261209120000`, must be applied
+  before deploying). Unparseable dates/guests: saved anyway without them (status `new`, raw text in
+  `form_answers.raw_dates` / `raw_guests`, deduped on phone + raw_dates). Past check-ins are skipped. Every run
+  re-reads the whole sheet; existing leads count as duplicates. Returns per property `rows_read`, `parsed`,
+  `needs_review`, `past`, `created`, `duplicates`, `rejected`, `rejection_reasons`, `error`, and logs that summary.
+  Logs no names, phones or answers. The webhook does not yet ask the guest for missing dates/guests.
 - `POST /api/leads` (optional alternative, instant instead of daily): the Google Forms Apps Script in
   `docs/apps-script-leads.gs` (setup guide in Hebrew: `docs/apps-script-leads.md`). Its `FIELD_TITLES` is a copy
   of `src/lib/lead-fields.ts`; a test fails if they differ. Requires `x-leads-secret`. Body: `property_id, name, phone,

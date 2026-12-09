@@ -12,6 +12,7 @@ const ERROR_STATUS: Record<SyncError, number> = {
   missing_columns: 422,
   unknown_property: 400,
   fetch_failed: 502,
+  questions_failed: 500,
   save_failed: 500,
 };
 
