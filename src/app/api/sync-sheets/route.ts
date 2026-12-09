@@ -1,107 +1,50 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import { sendWhatsAppText } from "@/lib/whatsapp";
+import { bearerMatches } from "@/lib/secret";
+import { loadSheetsUrl, syncPropertySheet, type SyncError } from "@/lib/sheet-sync";
+import { getServiceClient } from "@/lib/supabase-server";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+export const maxDuration = 60;
 
-// DRY_RUN=1 prints instead of sending (see src/lib/whatsapp.ts).
-async function sendWhatsApp(to: string, text: string) {
-  await sendWhatsAppText(to, text);
-}
+const ERROR_STATUS: Record<SyncError, number> = {
+  invalid_url: 422,
+  not_public: 422,
+  empty: 422,
+  missing_columns: 422,
+  unknown_property: 400,
+  fetch_failed: 502,
+  save_failed: 500,
+};
 
+/**
+ * Imports new leads from one property's Google Sheet (property_connections.sheets_url).
+ * Body: { property_id }. Requires "Authorization: Bearer <CRON_SECRET>". Sends no WhatsApp messages.
+ * The response is a SyncReport (counts and generic reasons only).
+ */
 export async function POST(req: Request) {
+  if (!bearerMatches(req.headers.get("authorization"), process.env.CRON_SECRET)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let propertyId: unknown;
   try {
-    const { property_id } = await req.json();
+    propertyId = ((await req.json()) as { property_id?: unknown } | null)?.property_id;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+  if (typeof propertyId !== "string" || propertyId.trim() === "") {
+    return NextResponse.json({ error: "property_id is required" }, { status: 400 });
+  }
 
-    const { data: connections } = await supabase
-      .from("property_connections")
-      .select("*")
-      .eq("property_id", property_id)
-      .single();
-
-    if (!connections?.sheets_url) {
+  try {
+    const db = getServiceClient();
+    const sheetsUrl = await loadSheetsUrl(db, propertyId);
+    if (!sheetsUrl) {
       return NextResponse.json({ error: "אין קישור לגוגל שיטס" }, { status: 400 });
     }
-
-    const sheetId = connections.sheets_url.match(/\/d\/([a-zA-Z0-9-_]+)/)?.[1];
-    if (!sheetId) {
-      return NextResponse.json({ error: "קישור לא תקין" }, { status: 400 });
-    }
-
-    const csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
-    const res = await fetch(csvUrl);
-    const csv = await res.text();
-    const lines = csv.split("\n").filter(l => l.trim());
-    
-    if (lines.length < 2) {
-      return NextResponse.json({ error: "הגיליון ריק" }, { status: 400 });
-    }
-
-    const headers = lines[0].split(",").map(h => h.trim());
-
-    const { data: property } = await supabase
-      .from("properties")
-      .select("name")
-      .eq("id", property_id)
-      .single();
-
-    let newLeads = 0;
-
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(",").map(c => c.trim());
-      
-      const name = cols[2] || "";
-      const phone = (cols[3] || "").replace(/\D/g, "");
-      const dates = cols[5] || "";
-      const guests = cols[6] || "";
-
-      if (!phone || phone.length < 9) continue;
-
-      const fullPhone = phone.startsWith("972") ? phone : `972${phone.replace(/^0/, "")}`;
-
-      const { data: existing } = await supabase
-        .from("conversations")
-        .select("id")
-        .eq("phone", fullPhone)
-        .eq("property_id", property_id)
-        .maybeSingle();
-
-      if (existing) continue;
-
-      const shortId = Math.random().toString(36).substring(2, 8).toUpperCase();
-
-      const { data: newConv } = await supabase
-        .from("conversations")
-        .insert([{
-          property_id,
-          phone: fullPhone,
-          name,
-          guests,
-          status: "details_sent",
-          short_id: shortId,
-        }])
-        .select()
-        .single();
-
-      if (newConv) {
-        let message = `שלום ${name}! 👋\n\n`;
-        message += `תודה שהתעניינת ב${property?.name || "הנכס"}.\n\n`;
-        message += `📋 הפרטים שקיבלנו:\n`;
-        if (dates) message += `📅 תאריכים: ${dates}\n`;
-        if (guests) message += `👥 נפשות: ${guests}\n`;
-        message += `\nהאם הפרטים נכונים?\nענה *כן* או *לא*`;
-
-        await sendWhatsApp(fullPhone, message);
-        newLeads++;
-      }
-    }
-
-    return NextResponse.json({ success: true, newLeads });
-  } catch (error) {
-    console.error(error);
+    const report = await syncPropertySheet(propertyId, sheetsUrl, { db });
+    return NextResponse.json({ success: report.ok, ...report }, { status: report.error ? ERROR_STATUS[report.error] : 200 });
+  } catch (e) {
+    console.error("[sync-sheets] failed:", e instanceof Error ? e.message : e);
     return NextResponse.json({ error: "שגיאה בסנכרון" }, { status: 500 });
   }
 }

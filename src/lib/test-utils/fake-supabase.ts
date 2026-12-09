@@ -12,7 +12,7 @@ export interface RecordedQuery {
 
 const CHAIN_METHODS = [
   "select", "insert", "update", "upsert", "delete",
-  "eq", "neq", "gte", "gt", "lte", "lt", "in", "is",
+  "eq", "neq", "gte", "gt", "lte", "lt", "in", "is", "not",
   "order", "limit", "single", "maybeSingle",
 ];
 
