@@ -139,18 +139,22 @@ export function mapColumns(header: readonly string[]): SheetLayout & { missing: 
   return { ...layout, missing };
 }
 
-/** property_questions row, as loaded by the sync. */
+/**
+ * property_questions row, as loaded by the sync (select "*"). The real table's columns are not in
+ * the repo, so every field may be missing (undefined) as well as null.
+ */
 export interface PropertyQuestion {
-  question: string | null;
-  order_index: number | null;
-  created_at: string | null;
+  question?: string | null;
+  order_index?: number | null;
+  created_at?: string | null;
 }
 
 /** Question texts in form order: order_index (missing last), then created_at. "שאלה 1" = the first. */
 export function orderQuestions(rows: readonly PropertyQuestion[]): Array<string | null> {
-  const key = (n: number | null) => (typeof n === "number" ? n : Number.POSITIVE_INFINITY);
+  const key = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : Number.POSITIVE_INFINITY);
+  const created = (s: unknown) => (typeof s === "string" ? s : "");
   return [...rows]
-    .sort((a, b) => key(a.order_index) - key(b.order_index) || (a.created_at ?? "").localeCompare(b.created_at ?? ""))
+    .sort((a, b) => key(a.order_index) - key(b.order_index) || created(a.created_at).localeCompare(created(b.created_at)))
     .map((r) => (typeof r.question === "string" && r.question.trim() !== "" ? r.question.trim() : null));
 }
 

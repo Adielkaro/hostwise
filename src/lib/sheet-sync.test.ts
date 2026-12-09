@@ -145,12 +145,39 @@ describe("syncPropertySheet", () => {
       }
     });
 
-    it("fails without saving when the questions cannot be loaded", async () => {
-      const { db, queries } = fakeSupabase({ property_questions: { data: null, error: { message: "boom" } } });
+    it("still saves the leads, without question labels, when the questions cannot be loaded", async () => {
+      const { db, queries } = fakeSupabase({
+        property_questions: { data: null, error: { message: "column property_questions.order_index does not exist" } },
+        properties: PROPERTY_FOUND,
+        conversations: [NO_DUPLICATE, inserted("c1")],
+      });
       const csv = [REAL_HEADER, ROW_OK].join("\n");
       const report = await syncPropertySheet("prop-1", SHEET, { db, fetchFn: fetchReturning(csvResponse(csv)), today: TODAY });
-      expect(report).toMatchObject({ ok: false, error: "questions_failed", created: 0 });
-      expect(queries.some((q) => q.table === "conversations")).toBe(false);
+
+      expect(report).toMatchObject({ ok: true, created: 1, parsed: 1, needs_review: 1 });
+      expect(report.error).toBeUndefined();
+      const insert = queries.flatMap((q) => q.calls.filter(([m]) => m === "insert"))[0]?.[1] as Record<string, unknown>;
+      expect(insert.form_answers).toMatchObject({
+        answers: expect.arrayContaining([{ question: null, answer: "כן", column: "שאלה 1" }]),
+      });
+      const warnings = (logs[1].mock.calls as unknown[][]).map((c) => c.join(" "));
+      expect(warnings.filter((w) => w.includes("questions"))).toEqual([
+        "[sheet-sync] property prop-1: questions not loaded, continuing without them",
+      ]);
+      expect(loggedText()).not.toContain("order_index does not exist");
+    });
+
+    it("selects every column of property_questions", async () => {
+      const { db, queries } = fakeSupabase({
+        property_questions: { data: [{ id: "q1", question: "יש לכם חיות מחמד?" }], error: null },
+        properties: PROPERTY_FOUND,
+        conversations: [NO_DUPLICATE, inserted("c1")],
+      });
+      const csv = [REAL_HEADER, ROW_OK].join("\n");
+      const report = await syncPropertySheet("prop-1", SHEET, { db, fetchFn: fetchReturning(csvResponse(csv)), today: TODAY });
+      expect(report).toMatchObject({ ok: true, created: 1, needs_review: 0 });
+      const select = queries.find((q) => q.table === "property_questions")?.calls.find(([m]) => m === "select");
+      expect(select?.[1]).toBe("*");
     });
   });
 
