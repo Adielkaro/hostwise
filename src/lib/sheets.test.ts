@@ -343,6 +343,19 @@ describe("orderQuestions", () => {
       ]),
     ).toEqual(["א1", "א2", "ב", null, "ג"]);
   });
+
+  it("handles rows without order_index or created_at (columns missing from the table)", () => {
+    expect(orderQuestions([{ question: "א" }, { question: "ב" }, { question: "ג" }])).toEqual(["א", "ב", "ג"]);
+    expect(
+      orderQuestions([
+        { question: "בלי סדר" },
+        { question: "ב", order_index: 2 },
+        { question: "א", order_index: 1 },
+        { question: "ללא טקסט", order_index: undefined, created_at: undefined },
+      ]),
+    ).toEqual(["א", "ב", "בלי סדר", "ללא טקסט"]);
+    expect(orderQuestions([{}])).toEqual([null]);
+  });
 });
 
 describe("rejectionReasons", () => {

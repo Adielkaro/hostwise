@@ -17,7 +17,6 @@ export type SyncError =
   | "empty"
   | "missing_columns"
   | "unknown_property"
-  | "questions_failed" // could not load property_questions; nothing was saved
   | "save_failed"; // database error; the rest of the sheet was skipped
 
 export interface SyncReport {
@@ -70,11 +69,14 @@ function summary(r: Pick<SyncReport, "rows_read" | "parsed" | "needs_review" | "
   );
 }
 
-/** The property's questions in form order ("שאלה 1" = index 0). Throws on a database error. */
+/**
+ * The property's questions in form order ("שאלה 1" = index 0). Throws on a database error.
+ * Selects "*" because the table's real columns are not in the repo: order_index / created_at may not exist.
+ */
 export async function loadQuestions(db: SupabaseClient, propertyId: string): Promise<Array<string | null>> {
   const { data, error } = await db
     .from("property_questions")
-    .select("question, order_index, created_at")
+    .select("*")
     .eq("property_id", propertyId);
   if (error) throw new Error(`Failed to load property questions: ${error.message}`);
   return orderQuestions((data ?? []) as PropertyQuestion[]);
@@ -120,12 +122,13 @@ export async function syncPropertySheet(propertyId: string, sheetsUrl: string, d
     return fail(report, "fetch_failed");
   }
 
-  let questions: Array<string | null>;
+  // Questions only label "שאלה N" answers; the leads matter more, so continue without them.
+  let questions: Array<string | null> = [];
   try {
     questions = await loadQuestions(db, propertyId);
   } catch {
     // The message can include database details; do not log it.
-    return fail(report, "questions_failed");
+    console.warn(`[sheet-sync] property ${propertyId}: questions not loaded, continuing without them`);
   }
 
   const parsed = parseLeadSheet(csv, propertyId, today, questions);
