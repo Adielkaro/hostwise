@@ -52,7 +52,7 @@ Note: the simulator still hits the real Supabase from `.env.local` unless you ov
 | `WEBHOOK_VERIFY_TOKEN` | Meta webhook verification handshake (`GET /api/webhook`) |
 | `LEADS_SECRET` | Required `x-leads-secret` header for `POST /api/leads`. Unset = every request gets 401 |
 | `DRY_RUN` | `1` = WhatsApp messages are printed to the console instead of sent. Local dev only |
-| `NEXT_PUBLIC_URL` | Base URL used by `/api/auto-sync` to call `/api/sync-sheets` |
+| `CRON_SECRET` | Required `Authorization: Bearer` for `/api/auto-sync` and `/api/sync-sheets`. Vercel Cron sends it automatically. Unset = 401 |
 
 ## Architecture
 
@@ -61,15 +61,23 @@ Note: the simulator still hits the real Supabase from `.env.local` unless you ov
 `new` / `details_sent` -> `details_confirmed` -> `price_sent` -> `pending_owner` -> `approved` | `rejected`
 
 Lead sources:
-- `POST /api/leads`: external forms, mainly the Google Forms Apps Script in `docs/apps-script-leads.gs`
-  (setup guide in Hebrew: `docs/apps-script-leads.md`). Requires `x-leads-secret`. Body: `property_id, name, phone,
+- Google Sheets (main path, nothing to install for the owner): the owner shares the form's response sheet as
+  "anyone with the link can view" and its link goes in `property_connections.sheets_url`. `GET /api/auto-sync`
+  (Vercel cron, daily) syncs every property with a link; `POST /api/sync-sheets` `{ property_id }` syncs one. Both
+  require `Authorization: Bearer ${CRON_SECRET}`. Logic in `src/lib/sheet-sync.ts` (I/O) and `src/lib/sheets.ts`
+  (pure): link -> CSV export URL (only `docs.google.com`, keeps `gid`), RFC 4180 CSV parsing, columns matched by
+  header title via `FIELD_TITLES` (`src/lib/lead-fields.ts`), dates `D/M/YYYY` or `YYYY-MM-DD` (day first: the
+  sheet's locale must not be US), then `validateLead` / `saveLead` (status `new`, dedupe, no WhatsApp). Every run
+  re-reads the whole sheet; existing leads count as duplicates and past check-ins as rejected (`past_check_in`).
+  Returns per property `rows_read`, `created`, `duplicates`, `rejected`, `rejection_reasons`, `error`. Logs no names
+  or phones.
+- `POST /api/leads` (optional alternative, instant instead of daily): the Google Forms Apps Script in
+  `docs/apps-script-leads.gs` (setup guide in Hebrew: `docs/apps-script-leads.md`). Its `FIELD_TITLES` is a copy
+  of `src/lib/lead-fields.ts`; a test fails if they differ. Requires `x-leads-secret`. Body: `property_id, name, phone,
   check_in, check_out, adults, children, infants, lang`. Validation and saving live in `src/lib/leads.ts`.
   Saves with status `new`, a `short_id` and the legacy `guests` (adults + children) via the service-role client, dedupes on property_id + phone + check_in + check_out
   (returns 200 `duplicate: true`), sends no WhatsApp. Responses: 201 created, 400 invalid / unknown property, 401, 500.
 - `POST /api/bot` creates a conversation and sends the first WhatsApp message.
-- Google Sheets: `POST /api/sync-sheets` imports new rows for one property (public sheet exported as CSV,
-  fixed column positions: name=3rd, phone=4th, dates=6th, guests=7th). `GET /api/auto-sync` loops over
-  `property_connections` that have a `sheets_url` and calls it. Triggered by the Vercel cron.
 
 WhatsApp: `src/app/api/webhook/route.ts`
 - `GET` is the Meta verification handshake.
@@ -102,9 +110,10 @@ A "night" is identified by the date it starts on; the check-out day is not a nig
   nights to a `minNights` parameter (there is no min-nights column; null/0 = no limit).
 - `leads.ts`: `validateLead` (phone -> `9725XXXXXXXX`, Israeli mobiles only; check-in not before today in
   `Asia/Jerusalem`; integer guests, adults >= 1, children/infants default 0, lang `he`/`en` default `he`) and `saveLead`.
-  `generateShortId` uses the same method as `/api/sync-sheets` and `/api/bot` (up to 6 uppercase base-36 chars, not
+  `generateShortId` uses the same method as `/api/bot` (up to 6 uppercase base-36 chars, not
   guaranteed unique). `legacyGuests` writes `guests` as a string, like the older writers.
 - `secret.ts`: `secretMatches`, constant-time compare (hashes both sides). Missing expected secret = no match.
+  `bearerMatches` does the same for an `Authorization: Bearer` header.
 
 ### Data (Supabase tables used in code)
 
@@ -142,13 +151,15 @@ Almost all pages are `"use client"` and query Supabase directly from the browser
 - Put business logic in `src/lib` as pure functions with vitest tests; keep route handlers thin.
 - Route errors: log details server-side, return a generic message (do not leak database errors).
 
-## Known issues (last reviewed on branch feat/bot-core, 2026-12-08)
+## Known issues (last reviewed on branch feat/sheet-sync, 2026-12-09)
 
 1. **Webhook signature not verified:** `/api/webhook` does not check Meta's `X-Hub-Signature-256`, so anyone can post
    fake guest messages. (Owner approval is restricted to `property_connections.owner_phone`, but `from` itself is
    spoofable without the signature check.)
-2. **Unauthenticated API routes:** `/api/auto-sync`, `/api/sync-sheets` and `/api/bot` (can send WhatsApp to any
-   number) have no auth. For the cron, check `Authorization: Bearer ${CRON_SECRET}`. (`/api/leads` is now protected.)
+2. **Unauthenticated API route:** `/api/bot` (can send WhatsApp to any number) has no auth. (`/api/leads`,
+   `/api/auto-sync` and `/api/sync-sheets` are protected.) The "sync" button on `/properties/[id]` calls
+   `/api/sync-sheets` from the browser without the secret, so it now gets 401. It needs a server-side, session-checked
+   path (the cron secret must never reach the browser).
 3. **Security depends entirely on RLS**, which cannot be verified from this repo. Pages query with the anon key, and
    owner pages filter by property in client code only. `/`, `/properties`, `/bookings`, `/leads`, `/bot` have no login check.
 4. **Invite flow:** `/invite/[id]` lets anyone who knows a property id create an account and upsert themselves into
@@ -158,6 +169,7 @@ Almost all pages are `"use client"` and query Supabase directly from the browser
    leaving no minimum (so the bot allows no discount). Fix with an upsert per `type` or one shared form.
 6. **Lead dedupe is not atomic:** `saveLead` checks then inserts, with no unique index. Two simultaneous identical
    requests can both insert. Needs a unique index (schema change: ask first).
-7. **Sheets parsing is fragile:** CSV is split on `,` (breaks on quoted commas) and read by fixed column index.
-8. `sync.js` is stale: it calls `GET /api/sync-sheets`, but that route only exports `POST`.
+7. **Two places store a sheet link:** `/bookings` writes `properties.sheets_url`, but the sync reads only
+   `property_connections.sheets_url` (written by `/properties/[id]`).
+8. `sync.js` is stale: it calls `GET /api/sync-sheets` without auth, but that route only exports `POST`.
 9. `README.md` is still the create-next-app default.

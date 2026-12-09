@@ -13,6 +13,8 @@
 /**
  * Question titles in the form, per field. Matching ignores case and surrounding spaces.
  * Adjust if your form uses different titles.
+ * Copy of FIELD_TITLES in src/lib/lead-fields.ts (also used by the Google Sheets sync).
+ * Keep both identical: a unit test compares them.
  */
 var FIELD_TITLES = {
   name: ["שם", "שם מלא", "name", "full name"],

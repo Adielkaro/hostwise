@@ -1,43 +1,25 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { bearerMatches } from "@/lib/secret";
+import { syncAllSheets } from "@/lib/sheet-sync";
+import { getServiceClient } from "@/lib/supabase-server";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+export const maxDuration = 60;
 
-export async function GET() {
-  const { data: connections } = await supabase
-    .from("property_connections")
-    .select("property_id")
-    .not("sheets_url", "is", null);
-
-  if (!connections || connections.length === 0) {
-    return NextResponse.json({ synced: 0, message: "אין נכסים עם גוגל שיטס" });
+/**
+ * Daily Vercel Cron (vercel.json): imports new leads from every property's Google Sheet.
+ * Vercel sends "Authorization: Bearer <CRON_SECRET>" when CRON_SECRET is set in the project.
+ * Returns totals plus one SyncReport per property (counts and generic reasons only).
+ */
+export async function GET(req: Request) {
+  if (!bearerMatches(req.headers.get("authorization"), process.env.CRON_SECRET)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let totalNewLeads = 0;
-  const results = [];
-
-  for (const conn of connections) {
-    try {
-      const baseUrl = process.env.NEXT_PUBLIC_URL || "http://localhost:3000";
-      const res = await fetch(`${baseUrl}/api/sync-sheets`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ property_id: conn.property_id }),
-      });
-      const data = await res.json();
-      totalNewLeads += data.newLeads || 0;
-      results.push({ property_id: conn.property_id, newLeads: data.newLeads || 0 });
-    } catch (e) {
-      console.error(`Error syncing ${conn.property_id}:`, e);
-    }
+  try {
+    const result = await syncAllSheets({ db: getServiceClient() });
+    return NextResponse.json(result);
+  } catch (e) {
+    console.error("[auto-sync] failed:", e instanceof Error ? e.message : e);
+    return NextResponse.json({ error: "שגיאה בסנכרון" }, { status: 500 });
   }
-
-  return NextResponse.json({ 
-    synced: totalNewLeads, 
-    properties: results.length,
-    results 
-  });
 }
